@@ -5,10 +5,13 @@ App desktop nativo para Windows que usa [yt-dlp](https://github.com/yt-dlp/yt-dl
 ## Recursos
 
 - Um ou vários links, em sequência
+- Prévia de título, origem, duração e miniatura quando o yt-dlp fornece esses dados
+- Modos para link único, playlist e vários links
 - Vídeo original, MP4, MKV ou WEBM, com limite de resolução
 - Áudio MP3, M4A, OPUS, FLAC ou WAV, com opções de qualidade
-- Pasta de destino, padrão de nome e opção de playlist
-- Progresso, registro de atividade e cancelamento
+- Capa separada quando disponível, pasta de destino e padrão de nome
+- Fila visual, histórico da sessão, registro de atividade e cancelamento
+- Interface em preto e branco baseada na referência visual do projeto e logo fornecida pelo autor
 - Preferências salvas localmente em `%LOCALAPPDATA%\MonoDrop\settings.json`
 
 ## Uso

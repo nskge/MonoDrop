@@ -7,7 +7,8 @@ public sealed record DownloadOptions(
     string Quality,
     string OutputDirectory,
     string NameStyle,
-    bool Playlist)
+    bool Playlist,
+    bool CoverArt = false)
 {
     public static readonly string[] VideoFormats = ["Original", "MP4", "MKV", "WEBM"];
     public static readonly string[] AudioFormats = ["MP3", "M4A", "OPUS", "FLAC", "WAV"];
@@ -51,6 +52,8 @@ public sealed record DownloadOptions(
                 _ => "%(title)s.%(ext)s"
             }
         };
+
+        if (CoverArt) args.Add("--write-thumbnail");
 
         if (AudioOnly)
         {

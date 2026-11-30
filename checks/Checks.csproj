@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../DownloadOptions.cs" Link="DownloadOptions.cs" />
+    <Compile Remove="visual/**/*.cs" />
   </ItemGroup>
 </Project>

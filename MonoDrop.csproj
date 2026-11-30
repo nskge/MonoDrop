@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="checks/**/*.cs" />
+    <Resource Include="Assets/monodrop-logo.jpg" />
   </ItemGroup>
 </Project>

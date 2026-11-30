@@ -16,6 +16,7 @@ var audio = new DownloadOptions(["https://example.org/media"], true, "MP3", "192
 var audioArgs = audio.BuildArguments(audio.Urls[0]);
 Check(audioArgs.Contains("-x") && audioArgs.Contains("mp3") && audioArgs.Contains("192K"), "Conversão de áudio incorreta.");
 Check(audioArgs.Contains("--yes-playlist"), "Playlist deveria estar ativada.");
+Check((audio with { CoverArt = true }).BuildArguments(audio.Urls[0]).Contains("--write-thumbnail"), "Download de capa não ativado.");
 
 var flac = audio with { Format = "FLAC", Quality = "Melhor" };
 Check(!flac.BuildArguments(flac.Urls[0]).Contains("--audio-quality"), "FLAC não deve receber bitrate.");
