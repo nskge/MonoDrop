@@ -18,6 +18,11 @@ var videoArgs = video.BuildArguments(video.Urls[0], singleItem: true);
 Check(videoArgs.Contains("bv[height<=1080]+ba/b[height<=1080]"), "Limite de resolução não aplicado.");
 Check(videoArgs.Contains("--remux-video") && videoArgs.Contains("mp4"), "Formato MP4 não aplicado.");
 Check(videoArgs.Contains("--no-playlist") && !videoArgs.Contains("--yes-playlist"), "Faixa individual deve bloquear playlist.");
+var gifArgs = (video with { Format = DownloadOptions.GifFormat }).BuildArguments(video.Urls[0], singleItem: true);
+Check(gifArgs.Contains("--recode-video") && gifArgs.Contains("gif") && gifArgs.Contains("bv[height<=1080]+ba/b[height<=1080]"),
+    "O modo GIF deve baixar vídeo e convertê-lo com FFmpeg.");
+Check(!gifArgs.Contains("best[ext=gif]") && !gifArgs.Contains("--remux-video"),
+    "O modo GIF não pode depender de uma fonte GIF nem tentar apenas remuxar vídeo.");
 Check(videoArgs[^2] == "--" && videoArgs[^1] == video.Urls[0], "URL deve vir após o terminador de opções.");
 Check(videoArgs.Contains("--no-plugin-dirs"), "Plugins locais deveriam estar desativados.");
 
@@ -111,6 +116,10 @@ try
     migratedSettings.Language = Localization.BrazilianPortuguese;
     migratedSettings.SaveTo(settingsPath);
     Check(AppSettings.LoadFrom(settingsPath).Language == Localization.BrazilianPortuguese, "The selected language should persist after migration.");
+    File.WriteAllText(settingsPath, """{"SchemaVersion":1,"VideoFormat":"GIF original (se disponível)"}""");
+    Check(AppSettings.LoadFrom(settingsPath).VideoFormat == DownloadOptions.GifFormat &&
+          File.ReadAllText(settingsPath).Contains("\"VideoFormat\":\"GIF\"", StringComparison.Ordinal),
+        "A escolha antiga de GIF deve migrar para a conversão de vídeo em GIF.");
     File.WriteAllText(settingsPath, "{bad json");
     var fallback = AppSettings.LoadFrom(settingsPath);
     Check(fallback.AudioOnly && AppSettings.LastWarning is not null, "Configuração corrompida deveria usar padrão e avisar.");

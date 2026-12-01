@@ -36,12 +36,14 @@ public sealed class AppSettings
                 var json = File.ReadAllText(path);
                 var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new();
                 var migrate = settings.SchemaVersion is null;
+                var legacyGif = settings.VideoFormat == "GIF original (se disponível)";
+                if (legacyGif) settings.VideoFormat = DownloadOptions.GifFormat;
                 if (migrate)
                 {
                     settings.Language = Localization.English;
                     settings.SchemaVersion = CurrentSchemaVersion;
                 }
-                if (migrate || json.Contains("\"CookiesSource\"", StringComparison.Ordinal) ||
+                if (migrate || legacyGif || json.Contains("\"CookiesSource\"", StringComparison.Ordinal) ||
                     json.Contains("\"CookiesFile\"", StringComparison.Ordinal) ||
                     json.Contains("\"CookiesBrowserProfile\"", StringComparison.Ordinal))
                     settings.SaveTo(path);

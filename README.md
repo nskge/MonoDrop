@@ -20,7 +20,7 @@
 
 - Preview a public media link before starting a download.
 - Browse a playlist and select the tracks you want.
-- Choose audio or video, output format, quality, and destination folder.
+- Choose audio, video, or GIF output, quality, and destination folder.
 - Follow progress, cancel a job, or retry it from the download queue.
 - Use the interface in English or Brazilian Portuguese.
 
@@ -32,13 +32,25 @@
 2. Right-click the ZIP and select **Extract All**.
 3. Open the extracted folder and run **`MonoDrop.exe`**.
 
-The package is portable. It includes .NET, yt-dlp, and FFmpeg, so there is no separate runtime or media-tool setup. Keep the extracted files together. The app is not code-signed yet, so Windows may show a warning on first launch.
+The package is portable. It includes .NET, yt-dlp, and FFmpeg, so there is no separate runtime or media-tool setup. Keep the extracted files together.
+
+### About the Windows SmartScreen warning
+
+Windows may show **"Windows protected your PC"** because this release is not digitally signed and is still new. This is an expected reputation warning for an unsigned app; it does not, by itself, prove whether a file is safe. Download only from this repository and compare the ZIP's SHA-256 with `SHA256SUMS.txt` on the release page:
+
+```powershell
+Get-FileHash .\MONODROP-Windows-x64.zip -Algorithm SHA256
+```
+
+If the hashes match and you trust the source, choose **More info → Run anyway**. Keep SmartScreen enabled. See [Microsoft's explanation of app reputation](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
 
 ## How to use it
 
 1. Paste a public media link and select **Analyze**.
 2. Review the result. For a playlist, select the tracks you want.
 3. Choose the format and output folder, then start the download.
+
+In video mode, choose **GIF** to turn a video (including a source presented as a GIF but delivered as video) into an animated `.gif` file. GIF has no audio and may be much larger than the source video.
 
 MONODROP uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) for supported public media. For public Spotify track, album, and playlist links, it reads the public metadata and searches YouTube for matching audio. **It does not extract audio from Spotify.** Automatic matching can pick a different recording, and long playlists may be shown only in part.
 

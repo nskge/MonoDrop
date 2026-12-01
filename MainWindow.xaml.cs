@@ -610,7 +610,7 @@ public partial class MainWindow : Window
     private void Enqueue(IReadOnlyList<DownloadJob> jobs)
     {
         if (ToolLocator.Find("yt-dlp.exe") is null) throw new InvalidOperationException("yt-dlp.exe não encontrado.");
-        if (jobs.Any(x => !x.Options.AudioOnly || x.Options.Format is not ("Original" or "GIF original (se disponível)")) &&
+        if (jobs.Any(x => !x.Options.AudioOnly || x.Options.Format != "Original") &&
             (ToolLocator.Find("ffmpeg.exe") is null || ToolLocator.Find("ffprobe.exe") is null))
             throw new InvalidOperationException("FFmpeg e ffprobe não encontrados.");
         Directory.CreateDirectory(_outputDirectory);

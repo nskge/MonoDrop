@@ -12,7 +12,8 @@ public sealed record DownloadOptions(
     bool Playlist,
     bool CoverArt = false)
 {
-    public static readonly string[] VideoFormats = ["Original", "GIF original (se disponível)", "MP4", "MKV", "WEBM"];
+    public const string GifFormat = "GIF";
+    public static readonly string[] VideoFormats = ["Original", GifFormat, "MP4", "MKV", "WEBM"];
     public static readonly string[] AudioFormats = ["MP3", "M4A", "AAC", "OPUS", "FLAC", "WAV", "Original"];
     public static readonly string[] VideoQualities = ["Melhor disponível", "2160p", "1440p", "1080p", "720p", "480p", "360p"];
     public static readonly string[] AudioQualities = ["Melhor", "320 kbps", "256 kbps", "192 kbps", "128 kbps"];
@@ -78,19 +79,16 @@ public sealed record DownloadOptions(
         }
         else
         {
-            if (Format == "GIF original (se disponível)")
+            var max = Quality == "Melhor disponível" ? "" : $"[height<={Quality[..^1]}]";
+            args.AddRange(["-f", Quality == "Melhor disponível" ? "bv+ba/b" : $"bv{max}+ba/b{max}"]);
+            if (Format == GifFormat)
             {
-                args.AddRange(["-f", "best[ext=gif]"]);
+                args.AddRange(["--recode-video", "gif"]);
             }
-            else
+            else if (Format != "Original")
             {
-                var max = Quality == "Melhor disponível" ? "" : $"[height<={Quality[..^1]}]";
-                args.AddRange(["-f", Quality == "Melhor disponível" ? "bv+ba/b" : $"bv{max}+ba/b{max}"]);
-                if (Format != "Original")
-                {
-                    var ext = Format.ToLowerInvariant();
-                    args.AddRange(["--merge-output-format", ext, "--remux-video", ext]);
-                }
+                var ext = Format.ToLowerInvariant();
+                args.AddRange(["--merge-output-format", ext, "--remux-video", ext]);
             }
         }
 

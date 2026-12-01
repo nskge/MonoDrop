@@ -44,7 +44,7 @@ public static class Localization
         ["Selecionar faixa"] = "Select track", ["Baixar somente esta faixa"] = "Download this track", ["Baixar"] = "Download",
         ["Abrir arquivo"] = "Open file", ["Tentar novamente"] = "Try again", ["Excluir arquivo baixado"] = "Delete downloaded file",
         ["Minimizar"] = "Minimize", ["Maximizar"] = "Maximize", ["Fechar"] = "Close", ["Recolher ou expandir barra lateral"] = "Collapse or expand sidebar",
-        ["WORKSPACE"] = "WORKSPACE", ["Original"] = "Original", ["GIF original (se disponível)"] = "Original GIF (if available)",
+        ["WORKSPACE"] = "WORKSPACE", ["Original"] = "Original",
         ["Melhor disponível"] = "Best available", ["Melhor"] = "Best", ["Título"] = "Title", ["Canal - título"] = "Channel - title", ["Título [ID]"] = "Title [ID]",
         ["As configurações locais não puderam ser lidas; padrões seguros foram carregados."] = "Local settings could not be read. Defaults were loaded.",
         ["Não foi possível salvar as configurações locais."] = "Local settings could not be saved.", ["Metadados em formato inesperado."] = "The media metadata has an unexpected format.",
