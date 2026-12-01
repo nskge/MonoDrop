@@ -15,7 +15,7 @@ internal static class Program
     {
         Directory.CreateDirectory("dist/screenshots");
         AppSettings.SettingsPathOverride = Path.GetFullPath("dist/visual-settings.json");
-        File.WriteAllText(AppSettings.SettingsPathOverride, """{"Language":"pt-BR"}""");
+        File.WriteAllText(AppSettings.SettingsPathOverride, """{"Language":"pt-BR","OutputDirectory":"C:\\Downloads"}""");
         var app = new App();
         app.InitializeComponent();
         var window = new MainWindow

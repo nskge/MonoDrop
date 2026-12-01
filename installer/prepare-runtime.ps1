@@ -14,13 +14,13 @@ if (-not $toolRoot.StartsWith($artifactRoot.TrimEnd($separator) + $separator, [S
 $ytDlpVersion = "2026.11.23"
 $ytDlpUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/$ytDlpVersion/yt-dlp.exe"
 $ytDlpSha256 = "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c"
-$ytDlpLicensesUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/$ytDlpVersion/THIRD_PARTY_LICENSES.txt"
+$ytDlpLicensesUrl = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytDlpVersion/THIRD_PARTY_LICENSES.txt"
 
 $ffmpegBuildTag = "autobuild-2026-11-30-12-45"
-$ffmpegAsset = "ffmpeg-master-latest-win64-lgpl-shared.zip"
+$ffmpegAsset = "ffmpeg-N-129410-g7deb6639f9-win64-lgpl-shared.zip"
 $ffmpegReleaseUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$ffmpegBuildTag"
 $ffmpegChecksumsUrl = "$ffmpegReleaseUrl/checksums.sha256"
-$ffmpegChecksumsSha256 = "8c73f9db6e7c5840b7f5076ef647efdb2ab2fc2b5e5887f9c68c094b10d16ffb"
+$ffmpegChecksumsSha256 = "12562bc1a450a00acd788df0968a0c7178925c2c55f96148fef061206a7a391b"
 
 New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
 $ytDlpPath = Join-Path $cacheRoot "yt-dlp.exe"
@@ -28,7 +28,9 @@ $licensePath = Join-Path $cacheRoot "yt-dlp-THIRD_PARTY_LICENSES.txt"
 $checksumsPath = Join-Path $cacheRoot "ffmpeg-checksums.sha256"
 $ffmpegZip = Join-Path $cacheRoot $ffmpegAsset
 
-Invoke-WebRequest -Uri $ytDlpUrl -OutFile $ytDlpPath -UseBasicParsing
+if (-not (Test-Path -LiteralPath $ytDlpPath) -or (Get-FileHash -LiteralPath $ytDlpPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ytDlpSha256) {
+    Invoke-WebRequest -Uri $ytDlpUrl -OutFile $ytDlpPath -UseBasicParsing
+}
 if ((Get-FileHash -LiteralPath $ytDlpPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ytDlpSha256) {
     throw "yt-dlp SHA-256 verification failed; the executable was rejected."
 }
@@ -43,7 +45,9 @@ $escapedName = [Regex]::Escape($ffmpegAsset)
 $checksumMatch = [Regex]::Match($checksumText, "(?im)^\s*([a-f0-9]{64})\s+\*?$escapedName\s*$")
 if (-not $checksumMatch.Success) { throw "The verified list does not contain the expected FFmpeg package." }
 $ffmpegSha256 = $checksumMatch.Groups[1].Value.ToLowerInvariant()
-Invoke-WebRequest -Uri "$ffmpegReleaseUrl/$ffmpegAsset" -OutFile $ffmpegZip -UseBasicParsing
+if (-not (Test-Path -LiteralPath $ffmpegZip) -or (Get-FileHash -LiteralPath $ffmpegZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ffmpegSha256) {
+    Invoke-WebRequest -Uri "$ffmpegReleaseUrl/$ffmpegAsset" -OutFile $ffmpegZip -UseBasicParsing
+}
 if ((Get-FileHash -LiteralPath $ffmpegZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ffmpegSha256) {
     throw "FFmpeg package SHA-256 verification failed; the package was rejected."
 }
@@ -56,6 +60,7 @@ Copy-Item -LiteralPath $ytDlpPath -Destination (Join-Path $toolRoot "yt-dlp.exe"
 Copy-Item -LiteralPath $licensePath -Destination (Join-Path $toolRoot "licenses\yt-dlp-THIRD_PARTY_LICENSES.txt") -Force
 
 Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($ffmpegZip)
 try {
     $binEntries = @()
@@ -84,8 +89,14 @@ try {
 }
 finally { $archive.Dispose() }
 
-$licenseOutput = & (Join-Path $toolRoot "ffmpeg.exe") -L 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0 -or $licenseOutput -notmatch '(?i)LGPL|Lesser General Public License') {
+$previousErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $licenseOutput = & (Join-Path $toolRoot "ffmpeg.exe") -L 2>&1 | Out-String
+    $licenseExitCode = $LASTEXITCODE
+}
+finally { $ErrorActionPreference = $previousErrorActionPreference }
+if ($licenseExitCode -ne 0 -or $licenseOutput -notmatch '(?i)LGPL|Lesser General Public License') {
     throw "The FFmpeg LGPL variant could not be confirmed by the executable."
 }
 [IO.File]::WriteAllText((Join-Path $toolRoot "licenses\ffmpeg-license-output.txt"), $licenseOutput, [Text.UTF8Encoding]::new($false))

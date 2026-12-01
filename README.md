@@ -1,84 +1,71 @@
-﻿# MONODROP
+<p align="center">
+  <img src="Assets/monodrop-logo.jpg" alt="Logo do MONODROP" width="108">
+</p>
 
-MONODROP is a native Windows desktop app for reviewing and downloading publicly accessible media supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp). It uses WPF and .NET 10.
+<h1 align="center">MONODROP</h1>
 
-The interface is English by default. Portuguese (Brazil) is available in **Settings → Language**.
+<p align="center">Encontre, confira e salve mídia pública em poucos passos.</p>
 
-## Features
+<p align="center">
+  <a href="https://github.com/nskge/MonoDrop/releases">Baixar para Windows</a> ·
+  <a href="#linux-e-macos--cli">Linux e macOS</a> ·
+  <a href="docs/BUILDING.md">Compilar do código-fonte</a>
+</p>
 
-- Analyze a media link or playlist before starting a download.
-- Review playlist tracks and choose which ones to download.
-- Choose audio or video, available format and quality, and an output folder.
-- Track progress, cancel or retry jobs, and remove completed files from the queue.
-- Save local preferences between sessions.
-- Use a session-only activity history.
+<p align="center">
+  <img src="docs/images/monodrop-home.png" alt="Tela inicial do MONODROP no Windows" width="960">
+</p>
 
-## Supported content
+## Instalação
 
-The app works with public links that the installed yt-dlp extractor can analyze. Availability depends on the source, the individual link, and the installed yt-dlp version. Private, gated, or sign-in-only content is not supported. MONODROP does not read browser profiles or cookie files.
+### Windows · aplicativo com interface
 
-Public Spotify track, album, and playlist links can be analyzed in the app. For each selected track, MONODROP searches YouTube for a matching recording and downloads its audio with yt-dlp. The audio does not come from Spotify, and automatic matching may choose a different version. Spotify's public playlist page may expose only part of a long playlist; the app marks a partial list when detected. Audio conversion uses FFmpeg when required. Selecting a higher bitrate or a lossless output cannot restore quality missing from the source. The **Original GIF** option only works when the source provides a GIF; MONODROP does not convert video to GIF.
+1. Abra a página de [Releases](https://github.com/nskge/MonoDrop/releases) e baixe **`MONODROP-Windows-x64.zip`**.
+2. Clique com o botão direito no ZIP e escolha **Extrair tudo**.
+3. Abra a pasta extraída e execute **`MonoDrop.exe`**.
 
-Use the app only with content you are authorized to access and save, and follow the rules that apply to you and the source service.
+O pacote é portátil: não exige o SDK .NET e já inclui as ferramentas necessárias. Mantenha os arquivos da pasta juntos. O aplicativo ainda não é assinado digitalmente, então o Windows pode mostrar um aviso antes da primeira execução.
 
-## Requirements
+### Linux e macOS · CLI
 
-- Windows 10 or later, 64-bit.
-- .NET 10 SDK to build from source.
-- `yt-dlp.exe` for media analysis and downloads.
-- `ffmpeg.exe` and `ffprobe.exe` for audio conversion and video remuxing.
+A versão de terminal oferece `info` e `download`. Instale **yt-dlp** e **FFmpeg** no `PATH` antes de usá-la. No macOS com Homebrew:
 
-For a source build, place the media tools next to the app or somewhere on `PATH`. The app also checks the current user's Desktop for `yt-dlp.exe`.
-
-## Build and run
-
-```powershell
-dotnet restore MonoDrop.csproj
-dotnet build MonoDrop.csproj -c Release
-dotnet run --project MonoDrop.csproj -c Release
+```bash
+brew install yt-dlp ffmpeg
 ```
 
-The checks are a small executable test harness:
+No Linux, use os pacotes da sua distribuição ou siga as páginas oficiais de [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation) e [FFmpeg](https://ffmpeg.org/download.html). Depois, baixe o pacote correspondente em [Releases](https://github.com/nskge/MonoDrop/releases), extraia e execute:
 
-```powershell
-dotnet run --project checks/Checks.csproj -c Release
+```bash
+tar -xzf MONODROP-linux-x64.tar.gz  # troque pelo arquivo do seu sistema
+chmod +x monodrop
+./monodrop info "https://open.spotify.com/track/..."
+./monodrop download "https://example.com/video" --out "$HOME/Downloads"
 ```
 
-The visual check opens the real WPF views with local fixtures and saves screenshots under `dist/screenshots`:
+Pacotes da CLI: **Linux x64**, **macOS Apple Silicon** e **macOS Intel**. Os binários incluem o runtime .NET; yt-dlp e FFmpeg são instalados separadamente. A interface gráfica atual usa WPF e funciona no Windows.
 
-```powershell
-dotnet run --project checks/visual/VisualCheck.csproj -c Release
+## Como usar
+
+- **Analise** um link de mídia, playlist ou álbum antes de baixar.
+- **Escolha** áudio ou vídeo, formato, qualidade e pasta de saída.
+- **Acompanhe** a fila, cancele ou tente novamente quando precisar.
+- Em playlists, **selecione as faixas** que quer salvar.
+
+Na CLI, veja todos os comandos com `./monodrop --help`. Para salvar só áudio, use `--audio` ou `--format mp3`:
+
+```bash
+./monodrop download "https://example.com/video" --audio --format mp3
 ```
 
-These checks do not verify downloads against live services.
+## Fontes e limites
 
-## Build the Windows installer
+O MONODROP usa [yt-dlp](https://github.com/yt-dlp/yt-dlp) para mídias públicas compatíveis. Links públicos de faixas, álbuns e playlists do Spotify são identificados pelos metadados da página pública; o áudio é buscado no YouTube. **Ele não é extraído do Spotify**, e a busca automática pode encontrar outra versão da música. Playlists extensas podem aparecer parcialmente.
 
-Run these steps on Windows with an internet connection:
+Conteúdo privado ou que exige login não é suportado. Use o aplicativo apenas para mídia que você tem autorização para acessar e salvar. Converter um arquivo para bitrate maior ou FLAC não melhora a qualidade da gravação original.
 
-1. Install the .NET 10 SDK and Inno Setup 6.
-2. Download and verify the external runtime tools:
+## Privacidade e projeto
 
-   ```powershell
-   .\installer\prepare-runtime.ps1
-   ```
+O app não tem telemetria. Preferências ficam no dispositivo; histórico da interface dura apenas a sessão. Leia as [notas de privacidade](PRIVACY.md) e as [instruções de compilação](docs/BUILDING.md).
 
-3. Publish the app and create the installer:
-
-   ```powershell
-   .\installer\build-installer.ps1
-   ```
-
-The installer is written to `artifacts/installer/MONODROP-Setup-x64.exe`. The runtime downloads are hash-checked and staged under the ignored `artifacts` directory; they are not committed to Git. Self-contained publishing may need NuGet access. To build an installer that requires the .NET Desktop Runtime on the target machine, use `-FrameworkDependent`.
-
-## Privacy and security
-
-MONODROP has no telemetry and does not send download history to the project. Links and media requests go directly to the source services needed for analysis and downloads. Settings are stored under `%LOCALAPPDATA%\MonoDrop`; downloads go to the folder selected in the app. See [PRIVACY.md](PRIVACY.md) for the current data-handling notes and [DESIGN.md](DESIGN.md) for interface guidelines.
-
-The app validates public HTTP/HTTPS URLs, rejects local and private network destinations, and launches external tools with structured arguments rather than a shell command. These checks reduce risk but do not isolate the app from malicious remote services or a hostile local process.
-
-## Project status
-
-This repository is a work in progress. Live downloads, platform compatibility, and installer generation depend on external services and tools and must be checked on the target Windows system.
-
-The project is intended to use GPL-3.0-or-later. The full license text must be added before any public release. Until then, this private repository does not grant redistribution rights.
+Este projeto ainda está em desenvolvimento. O texto completo da licença planejada precisa ser adicionado antes de uma distribuição pública; por enquanto, o repositório e seus pacotes permanecem privados.
