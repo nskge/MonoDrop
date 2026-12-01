@@ -46,7 +46,7 @@ Private or sign-in-only content is not supported. Only save media you are allowe
 
 ## Build and privacy
 
-The desktop app is built with WPF and .NET 10. See [building instructions](docs/BUILDING.md) for source builds, tests, and the optional Windows installer. MONODROP has no telemetry; settings stay on your device, and the activity history lasts only for the current session. See [privacy notes](PRIVACY.md) for details.
+The desktop app is built with WPF and .NET 10. See [building instructions](docs/BUILDING.md) for source builds, tests, and the portable Windows package. MONODROP has no telemetry; settings stay on your device, and the activity history lasts only for the current session. See [privacy notes](PRIVACY.md) for details.
 
 ## License
 

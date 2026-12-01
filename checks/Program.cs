@@ -147,6 +147,43 @@ finally
     Directory.Delete(deleteRoot);
 }
 
+var outputRoot = Path.Combine(Path.GetTempPath(), "monodrop-output-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(outputRoot);
+try
+{
+    File.WriteAllText(Path.Combine(outputRoot, "previous.mp4"), "old");
+    var before = DownloadOutputResolver.Snapshot(outputRoot);
+    var downloaded = Path.Combine(outputRoot, "tiktok-video.mp4");
+    File.WriteAllText(downloaded, "new");
+    Check(DownloadOutputResolver.Resolve(outputRoot, [], before) == downloaded,
+        "O arquivo novo deveria ser encontrado mesmo sem caminho informado pelo yt-dlp.");
+
+    var job = new DownloadJob
+    {
+        Url = "https://example.org/video", Title = "Video", Options = video with { OutputDirectory = outputRoot },
+        OutputPath = downloaded
+    };
+    var openChanged = false;
+    job.PropertyChanged += (_, change) => { if (change.PropertyName == nameof(DownloadJob.CanOpen)) openChanged = true; };
+    Check(!job.CanOpen, "Abrir arquivo deve ficar desativado antes de concluir.");
+    job.State = DownloadState.Completed;
+    Check(job.CanOpen && job.CanOpenFolder && openChanged, "Abrir arquivo/pasta deve ativar ao concluir.");
+
+    File.WriteAllText(Path.Combine(outputRoot, "another.mp4"), "new");
+    Check(DownloadOutputResolver.Resolve(outputRoot, [], before) is null,
+        "Arquivos novos ambíguos não devem ser adivinhados.");
+    Check(DownloadOutputResolver.Resolve(outputRoot, [downloaded], before) == downloaded,
+        "O caminho informado pelo yt-dlp deve ter prioridade.");
+    File.WriteAllText(outsideFile, "external");
+    Check(DownloadOutputResolver.Resolve(outputRoot, [outsideFile], before) is null,
+        "Um caminho fora da pasta não deve ser usado.");
+}
+finally
+{
+    if (File.Exists(outsideFile)) File.Delete(outsideFile);
+    Directory.Delete(outputRoot, recursive: true);
+}
+
 var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
 using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
 {

@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$artifactRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "artifacts\installer"))
+$artifactRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "artifacts\runtime"))
 $toolRoot = [IO.Path]::GetFullPath((Join-Path $artifactRoot "tools"))
 $cacheRoot = [IO.Path]::GetFullPath((Join-Path $artifactRoot "tool-cache"))
 $separator = [IO.Path]::DirectorySeparatorChar
@@ -143,4 +143,4 @@ The LGPL v3 and GPL v3 license texts are in licenses/LGPL-3.0.txt and licenses/G
 The build's source and dependency references are published by FFmpeg-Builds in the pinned release.
 "@, [Text.UTF8Encoding]::new($false))
 
-Write-Host "Verified runtime staged in artifacts\installer\tools. Executables are not added to Git."
+Write-Host "Verified runtime staged in artifacts\runtime\tools. Executables are not added to Git."

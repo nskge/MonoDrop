@@ -68,7 +68,7 @@ public static class Localization
         ["A lista mostra os primeiros 2.000 itens. "] = "Showing the first 2,000 items. ", ["Identificando detalhes de "] = "Loading details for ",
         [" faixa(s) em segundo plano…"] = " track(s) in the background…", [" de "] = " of ", [" selecionadas"] = " selected",
         ["Não foi possível ler a área de transferência."] = "Could not read the clipboard.", ["Cole apenas um link por vez."] = "Paste one link at a time.",
-        ["yt-dlp.exe não encontrado ao lado do app, na Área de Trabalho ou no PATH."] = "yt-dlp.exe was not found next to the app or on PATH.",
+        ["yt-dlp.exe não encontrado ao lado do app ou no PATH."] = "yt-dlp.exe was not found next to the app or on PATH.",
         ["Identificação automática em andamento"] = "Auto-detection in progress", ["Identificando conteúdo"] = "Identifying media",
         ["Buscando metadados; o download ainda não começou."] = "Fetching metadata. The download has not started.", ["Analisando..."] = "Analyzing...",
         ["Análise cancelada"] = "Analysis canceled", ["Você pode tentar novamente quando quiser."] = "You can try again at any time.",

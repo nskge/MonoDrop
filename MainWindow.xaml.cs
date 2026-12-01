@@ -242,7 +242,7 @@ public partial class MainWindow : Window
         var urls = Lines();
         if (urls.Length == 0) { if (!automatic) ShowError("Cole pelo menos um link."); return; }
         if (urls.Length > 1) { if (!automatic) ShowError("Cole apenas um link por vez."); return; }
-        if (ToolLocator.Find("yt-dlp.exe") is null) { if (!automatic) ShowError("yt-dlp.exe não encontrado ao lado do app, na Área de Trabalho ou no PATH."); return; }
+        if (ToolLocator.Find("yt-dlp.exe") is null) { if (!automatic) ShowError("yt-dlp.exe não encontrado ao lado do app ou no PATH."); return; }
         _debounce?.Stop();
         _analysisCancel = new CancellationTokenSource();
         _analysisAutomatic = automatic;
@@ -691,14 +691,16 @@ public partial class MainWindow : Window
     private void OpenDownloadedFileClicked(object sender, RoutedEventArgs e)
     {
         if (((Button)sender).Tag is not DownloadJob job || !SafeMediaPath(job.OutputPath)) return;
+        if (!File.Exists(job.OutputPath)) { job.OutputPath = null; ShowToast("O arquivo não está mais na pasta de saída", "FolderOpen"); return; }
         try { Process.Start(new ProcessStartInfo { FileName = job.OutputPath!, UseShellExecute = true }); }
         catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 
     private void OpenJobFolderClicked(object sender, RoutedEventArgs e)
     {
-        if (((Button)sender).Tag is not DownloadJob { OutputPath: { } path }) return;
-        try { Process.Start(new ProcessStartInfo { FileName = Path.GetDirectoryName(path)!, UseShellExecute = true }); }
+        if (((Button)sender).Tag is not DownloadJob job) return;
+        var folder = job.OutputPath is { } path ? Path.GetDirectoryName(path)! : job.Options.OutputDirectory;
+        try { Process.Start(new ProcessStartInfo { FileName = folder, UseShellExecute = true }); }
         catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 

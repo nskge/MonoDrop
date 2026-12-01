@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -26,7 +27,7 @@ public sealed class DownloadJob : INotifyPropertyChanged
     private string _speed = "";
     private string _eta = "";
     private string _size = "";
-    public DownloadState State { get => _state; set { _state = value; Changed(); Changed(nameof(StateText)); Changed(nameof(IsFinished)); Changed(nameof(CanRetry)); Changed(nameof(CanCancel)); Changed(nameof(CanDelete)); Changed(nameof(IsIndeterminate)); } }
+    public DownloadState State { get => _state; set { _state = value; Changed(); Changed(nameof(StateText)); Changed(nameof(IsFinished)); Changed(nameof(CanRetry)); Changed(nameof(CanCancel)); Changed(nameof(CanOpen)); Changed(nameof(CanOpenFolder)); Changed(nameof(CanDelete)); Changed(nameof(IsIndeterminate)); } }
     public double? Progress { get => _progress; set { _progress = value; Changed(); Changed(nameof(IsIndeterminate)); Changed(nameof(ProgressText)); } }
     public string Speed { get => _speed; set { _speed = value; Changed(); } }
     public string Eta { get => _eta; set { _eta = value; Changed(); } }
@@ -46,7 +47,8 @@ public sealed class DownloadJob : INotifyPropertyChanged
     public bool IsFinished => State is DownloadState.Completed or DownloadState.Cancelled or DownloadState.Failed or DownloadState.Deleted;
     public bool CanRetry => State is DownloadState.Cancelled or DownloadState.Failed or DownloadState.Deleted;
     public bool CanCancel => State is DownloadState.Waiting or DownloadState.Downloading or DownloadState.Converting or DownloadState.Finalizing;
-    public bool CanOpen => OutputPath is not null;
+    public bool CanOpen => State == DownloadState.Completed && OutputPath is not null;
+    public bool CanOpenFolder => State == DownloadState.Completed && Directory.Exists(Options.OutputDirectory);
     public bool CanDelete => State == DownloadState.Completed;
     public bool IsIndeterminate => Progress is null && State is (DownloadState.Downloading or DownloadState.Converting or DownloadState.Finalizing);
     public string ProgressText => Progress is { } value ? value.ToString("0.#", Localization.CurrentCulture) + "%" : "—";
@@ -130,8 +132,12 @@ public sealed class DownloadManager : IDisposable
                 await SafeUrl.EnsurePublicHostAsync(SafeUrl.Parse(job.Url), cancel.Token);
                 var spotify = SafeUrl.IsSpotifyMusic(SafeUrl.Parse(job.Url));
                 var search = spotify ? $"{job.Artist} {job.Title} official audio" : null;
+                var existingFiles = DownloadOutputResolver.Snapshot(job.Options.OutputDirectory);
+                var reportedPaths = new ConcurrentQueue<string>();
                 var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search),
-                    line => ProcessLine(job, line), cancel.Token);
+                    line => ProcessLine(job, line, reportedPaths), cancel.Token);
+                if (exit == 0)
+                    job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
                 job.State = exit == 0 ? DownloadState.Completed : DownloadState.Failed;
                 if (exit == 0) job.Progress = 100;
                 else job.Error = $"O yt-dlp terminou com código {exit}.";
@@ -155,21 +161,11 @@ public sealed class DownloadManager : IDisposable
         }
     }
 
-    private void ProcessLine(DownloadJob job, string line)
+    private void ProcessLine(DownloadJob job, string line, ConcurrentQueue<string> reportedPaths)
     {
         if (line.StartsWith("MONODROP_FILE:", StringComparison.Ordinal))
         {
-            var path = line["MONODROP_FILE:".Length..].Trim();
-            _dispatcher.BeginInvoke(() =>
-            {
-                try
-                {
-                    var full = Path.GetFullPath(path);
-                    var root = Path.GetFullPath(job.Options.OutputDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full)) job.OutputPath = full;
-                }
-                catch (Exception) { }
-            });
+            reportedPaths.Enqueue(line["MONODROP_FILE:".Length..].Trim());
             return;
         }
         if (line.Contains("[ExtractAudio]", StringComparison.Ordinal) ||

@@ -2,21 +2,20 @@
 
 ## Windows desktop app
 
-Building requires Windows and the .NET 10 SDK. Downloads also require yt-dlp and FFmpeg.
+Building requires Windows and the .NET 10 SDK. When running from source, place yt-dlp and FFmpeg beside the built app or on `PATH`.
 
 ```powershell
 dotnet build MonoDrop.csproj -c Release
 dotnet run --project MonoDrop.csproj -c Release
 ```
 
-To create a Windows installer, install Inno Setup 6 and run:
+## Portable Windows package
 
 ```powershell
-.\installer\prepare-runtime.ps1
-.\installer\build-installer.ps1
+.\tools\build-portable.ps1
 ```
 
-The scripts download fixed tool versions, verify their SHA-256 hashes, and write output under `artifacts/installer/`. Pass `-FrameworkDependent` to the second script to require an installed .NET Desktop Runtime instead of bundling it.
+The script downloads pinned yt-dlp and FFmpeg builds, verifies their SHA-256 hashes, publishes a self-contained Windows app, and writes `artifacts/release/MONODROP-Windows-x64.zip` plus `SHA256SUMS.txt`. The ZIP includes third-party license notices.
 
 ## Checks
 
