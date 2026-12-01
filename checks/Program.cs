@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using MonoDrop;
 
 static void Check(bool condition, string message)
@@ -102,11 +103,26 @@ Check(single.Kind == MediaKind.Music && single.OriginalQuality!.Contains("128"),
 var settingsPath = Path.Combine(Path.GetTempPath(), "monodrop-check-" + Guid.NewGuid().ToString("N") + ".json");
 try
 {
-    var settings = new AppSettings { OutputDirectory = @"C:\Media", AudioOnly = false, AnimateBackground = false, Language = Localization.BrazilianPortuguese };
+    Check(Path.IsPathFullyQualified(DownloadsFolder.GetPath()), "O Windows não retornou uma pasta Downloads válida.");
+    Check(AppSettings.LoadFrom(settingsPath, @"D:\Downloads").OutputDirectory == @"D:\Downloads",
+        "Uma instalação nova deve usar a pasta Downloads retornada pelo Windows.");
+    var settings = new AppSettings { OutputDirectory = @"C:\Media", UseSystemDownloads = false, AudioOnly = false, AnimateBackground = false, Language = Localization.BrazilianPortuguese };
     settings.SaveTo(settingsPath);
     var restored = AppSettings.LoadFrom(settingsPath);
     Check(restored.OutputDirectory == @"C:\Media" && !restored.AudioOnly && !restored.AnimateBackground && restored.Language == Localization.BrazilianPortuguese,
         "Persistência de configurações falhou.");
+    var redirectedDownloads = @"D:\Downloads";
+    File.WriteAllText(settingsPath, "{\"SchemaVersion\":1,\"OutputDirectory\":" + JsonSerializer.Serialize(DownloadsFolder.LegacyPath) + "}");
+    var redirected = AppSettings.LoadFrom(settingsPath, redirectedDownloads);
+    Check(redirected.OutputDirectory == redirectedDownloads && redirected.UseSystemDownloads && redirected.SchemaVersion == 2,
+        "O padrão antigo não foi migrado para a pasta Downloads redirecionada.");
+    Check(AppSettings.LoadFrom(settingsPath, @"E:\Downloads").OutputDirectory == @"E:\Downloads",
+        "A pasta padrão deve acompanhar mudanças futuras no Windows.");
+    Check(AppSettings.LoadFrom(settingsPath, @"F:\Downloads").OutputDirectory == @"F:\Downloads",
+        "A preferência por Downloads deve permanecer após a migração.");
+    settings.SaveTo(settingsPath);
+    Check(AppSettings.LoadFrom(settingsPath, redirectedDownloads).OutputDirectory == @"C:\Media",
+        "Uma pasta escolhida manualmente não deve ser substituída.");
     File.WriteAllText(settingsPath, """{"OutputDirectory":"C:\\Media","Language":"pt-BR","CookiesSource":"file","CookiesFile":"C:\\private\\reddit.txt"}""");
     var migratedSettings = AppSettings.LoadFrom(settingsPath);
     Check(migratedSettings.Language == Localization.English, "Legacy settings should migrate to English once.");

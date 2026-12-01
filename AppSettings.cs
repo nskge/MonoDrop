@@ -5,10 +5,11 @@ namespace MonoDrop;
 
 public sealed class AppSettings
 {
-    private const int CurrentSchemaVersion = 1;
+    private const int CurrentSchemaVersion = 2;
 
     public static string? LastWarning { get; private set; }
-    public string OutputDirectory { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    public string OutputDirectory { get; set; } = DownloadsFolder.GetPath();
+    public bool UseSystemDownloads { get; set; } = true;
     public bool AudioOnly { get; set; } = true;
     public string VideoFormat { get; set; } = "Original";
     public string AudioFormat { get; set; } = "MP3";
@@ -26,7 +27,9 @@ public sealed class AppSettings
 
     public static AppSettings Load() => LoadFrom(SettingsPath);
 
-    public static AppSettings LoadFrom(string path)
+    public static AppSettings LoadFrom(string path) => LoadFrom(path, DownloadsFolder.GetPath());
+
+    internal static AppSettings LoadFrom(string path, string systemDownloads)
     {
         LastWarning = null;
         try
@@ -36,6 +39,12 @@ public sealed class AppSettings
                 var json = File.ReadAllText(path);
                 var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new();
                 var migrate = settings.SchemaVersion is null;
+                var upgrade = settings.SchemaVersion is null or < CurrentSchemaVersion;
+                if (upgrade)
+                    settings.UseSystemDownloads = !json.Contains("\"OutputDirectory\"", StringComparison.Ordinal) ||
+                        DownloadsFolder.SamePath(settings.OutputDirectory, DownloadsFolder.LegacyPath);
+                var redirected = settings.UseSystemDownloads && !DownloadsFolder.SamePath(settings.OutputDirectory, systemDownloads);
+                if (redirected) settings.OutputDirectory = systemDownloads;
                 var legacyGif = settings.VideoFormat == "GIF original (se disponível)";
                 if (legacyGif) settings.VideoFormat = DownloadOptions.GifFormat;
                 if (migrate)
@@ -43,7 +52,8 @@ public sealed class AppSettings
                     settings.Language = Localization.English;
                     settings.SchemaVersion = CurrentSchemaVersion;
                 }
-                if (migrate || legacyGif || json.Contains("\"CookiesSource\"", StringComparison.Ordinal) ||
+                if (upgrade) settings.SchemaVersion = CurrentSchemaVersion;
+                if (upgrade || redirected || legacyGif || json.Contains("\"CookiesSource\"", StringComparison.Ordinal) ||
                     json.Contains("\"CookiesFile\"", StringComparison.Ordinal) ||
                     json.Contains("\"CookiesBrowserProfile\"", StringComparison.Ordinal))
                     settings.SaveTo(path);
@@ -54,7 +64,7 @@ public sealed class AppSettings
         {
             LastWarning = "As configurações locais não puderam ser lidas; padrões seguros foram carregados.";
         }
-        return new();
+        return new() { OutputDirectory = systemDownloads };
     }
 
     public void Save() => SaveTo(SettingsPath);

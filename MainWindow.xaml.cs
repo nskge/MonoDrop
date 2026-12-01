@@ -723,6 +723,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true)
         {
             _outputDirectory = dialog.FolderName;
+            _settings.UseSystemDownloads = false;
             OutputBox.Text = _outputDirectory;
             UpdateOutputDisplay();
             SaveSettings();
@@ -767,6 +768,8 @@ public partial class MainWindow : Window
 
     private void SaveSettings()
     {
+        if (!DownloadsFolder.SamePath(_settings.OutputDirectory, _outputDirectory))
+            _settings.UseSystemDownloads = false;
         _settings.OutputDirectory = _outputDirectory;
         _settings.AudioOnly = _audioOnly;
         SaveCurrentFormat();

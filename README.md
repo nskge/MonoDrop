@@ -32,6 +32,8 @@
 2. Right-click the ZIP and select **Extract All**.
 3. Open the extracted folder and run **`MonoDrop.exe`**.
 
+By default, downloads go to the **Downloads folder configured in Windows**, even if you moved it to another drive. You can choose a different folder in the app.
+
 The package is portable. It includes .NET, yt-dlp, and FFmpeg, so there is no separate runtime or media-tool setup. Keep the extracted files together.
 
 ### About the Windows SmartScreen warning
