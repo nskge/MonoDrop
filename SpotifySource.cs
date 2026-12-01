@@ -1,5 +1,7 @@
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -8,7 +10,13 @@ namespace MonoDrop;
 // Reads Spotify's public embed metadata. Audio is resolved separately by yt-dlp.
 public static class SpotifySource
 {
-    private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private const int MaxEmbedBytes = 8 * 1024 * 1024;
+    private static readonly HttpClient Client = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
+    }) { Timeout = TimeSpan.FromSeconds(30) };
     private static readonly Regex NextData = new("<script id=\"__NEXT_DATA__\"[^>]*>([^<]+)</script>", RegexOptions.Compiled);
 
     public static async Task<MediaAnalysis> AnalyzeAsync(string url, CancellationToken token)
@@ -17,9 +25,22 @@ public static class SpotifySource
         if (!TryIdentify(uri, out var kind, out var id)) throw new ArgumentException("Use um link de faixa, álbum ou playlist do Spotify.");
         await SafeUrl.EnsurePublicHostAsync(uri, token);
         var embedUrl = $"https://open.spotify.com/embed/{kind}/{id}";
-        using var response = await Client.GetAsync(embedUrl, token);
+        using var response = await Client.GetAsync(embedUrl, HttpCompletionOption.ResponseHeadersRead, token);
         response.EnsureSuccessStatusCode();
-        var html = await response.Content.ReadAsStringAsync(token);
+        if (response.Content.Headers.ContentLength is > MaxEmbedBytes)
+            throw new InvalidDataException("Os metadados do Spotify excedem o limite de análise.");
+        await using var input = await response.Content.ReadAsStreamAsync(token);
+        using var output = new MemoryStream();
+        var buffer = new byte[32 * 1024];
+        while (true)
+        {
+            var count = await input.ReadAsync(buffer, token);
+            if (count == 0) break;
+            if (output.Length + count > MaxEmbedBytes)
+                throw new InvalidDataException("Os metadados do Spotify excedem o limite de análise.");
+            output.Write(buffer, 0, count);
+        }
+        var html = Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length);
         var match = NextData.Match(html);
         if (!match.Success) throw new InvalidDataException("O Spotify não retornou metadados públicos para este link.");
         using var doc = JsonDocument.Parse(match.Groups[1].Value, new JsonDocumentOptions { MaxDepth = 64 });
