@@ -1,0 +1,216 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
+using System.Windows.Threading;
+
+namespace MonoDrop;
+
+public enum DownloadState { Waiting, Downloading, Converting, Finalizing, Completed, Cancelled, Failed, Deleted }
+
+public sealed class DownloadJob : INotifyPropertyChanged
+{
+    public required string Url { get; init; }
+    public required string Title { get; init; }
+    public string Artist { get; init; } = "";
+    public required DownloadOptions Options { get; init; }
+    public bool SingleItem { get; init; }
+    public string? ThumbnailUrl { get; init; }
+    public System.Windows.Media.Imaging.BitmapSource? Thumbnail { get; set; }
+    private string? _outputPath;
+    public string? OutputPath { get => _outputPath; set { _outputPath = value; Changed(); Changed(nameof(CanOpen)); Changed(nameof(CanDelete)); } }
+    public string? Error { get; set; }
+    private DownloadState _state = DownloadState.Waiting;
+    private double? _progress;
+    private string _speed = "";
+    private string _eta = "";
+    private string _size = "";
+    public DownloadState State { get => _state; set { _state = value; Changed(); Changed(nameof(StateText)); Changed(nameof(IsFinished)); Changed(nameof(CanRetry)); Changed(nameof(CanCancel)); Changed(nameof(CanDelete)); Changed(nameof(IsIndeterminate)); } }
+    public double? Progress { get => _progress; set { _progress = value; Changed(); Changed(nameof(IsIndeterminate)); Changed(nameof(ProgressText)); } }
+    public string Speed { get => _speed; set { _speed = value; Changed(); } }
+    public string Eta { get => _eta; set { _eta = value; Changed(); } }
+    public string Size { get => _size; set { _size = value; Changed(); } }
+    public string FormatText => Localization.Translate(Options.Format) + " · " + Localization.Translate(Options.Quality);
+    public string StateText => State switch
+    {
+        DownloadState.Waiting => "Aguardando",
+        DownloadState.Downloading => "Baixando",
+        DownloadState.Converting => "Convertendo",
+        DownloadState.Finalizing => "Finalizando",
+        DownloadState.Completed => "Concluído",
+        DownloadState.Deleted => "Arquivo excluído",
+        DownloadState.Cancelled => "Cancelado",
+        _ => "Falhou"
+    };
+    public bool IsFinished => State is DownloadState.Completed or DownloadState.Cancelled or DownloadState.Failed or DownloadState.Deleted;
+    public bool CanRetry => State is DownloadState.Cancelled or DownloadState.Failed or DownloadState.Deleted;
+    public bool CanCancel => State is DownloadState.Waiting or DownloadState.Downloading or DownloadState.Converting or DownloadState.Finalizing;
+    public bool CanOpen => OutputPath is not null;
+    public bool CanDelete => State == DownloadState.Completed;
+    public bool IsIndeterminate => Progress is null && State is (DownloadState.Downloading or DownloadState.Converting or DownloadState.Finalizing);
+    public string ProgressText => Progress is { } value ? value.ToString("0.#", Localization.CurrentCulture) + "%" : "—";
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public sealed class DownloadManager : IDisposable
+{
+    private static readonly Regex Percent = new(@"\[download\]\s+([0-9]+(?:[.,][0-9]+)?)%", RegexOptions.Compiled);
+    private static readonly Regex Speed = new(@"\bat\s+([^\s]+/s)", RegexOptions.Compiled);
+    private static readonly Regex Eta = new(@"\bETA\s+([^\s]+)", RegexOptions.Compiled);
+    private static readonly Regex Size = new(@"\bof\s+([^\s]+)", RegexOptions.Compiled);
+    private readonly ProcessRunner _runner;
+    private readonly Dispatcher _dispatcher;
+    private CancellationTokenSource? _activeCancel;
+    private DownloadJob? _active;
+    private Task? _pump;
+    private bool _disposed;
+    private long _lastUiProgress;
+    public ObservableCollection<DownloadJob> Jobs { get; } = [];
+    public bool IsRunning => _pump is { IsCompleted: false };
+    public event Action<string>? Log;
+    public event Action<DownloadJob>? Finished;
+
+    public DownloadManager(ProcessRunner runner, Dispatcher dispatcher)
+    {
+        _runner = runner;
+        _dispatcher = dispatcher;
+    }
+
+    public void Enqueue(IEnumerable<DownloadJob> jobs)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(DownloadManager));
+        foreach (var job in jobs)
+        {
+            job.Options.Validate();
+            SafeUrl.Parse(job.Url);
+            Jobs.Add(job);
+        }
+        if (_pump is null || _pump.IsCompleted) _pump = PumpAsync();
+    }
+
+    public void Cancel(DownloadJob job)
+    {
+        if (job == _active) _activeCancel?.Cancel();
+        else if (job.State == DownloadState.Waiting) job.State = DownloadState.Cancelled;
+    }
+
+    public void CancelCurrent() => _activeCancel?.Cancel();
+
+    public void CancelAll()
+    {
+        _activeCancel?.Cancel();
+        foreach (var job in Jobs.Where(x => x.State == DownloadState.Waiting)) job.State = DownloadState.Cancelled;
+    }
+
+    public async Task StopAsync()
+    {
+        CancelAll();
+        if (_pump is { } pump)
+            await Task.WhenAny(pump, Task.Delay(TimeSpan.FromSeconds(8)));
+    }
+
+    public void ClearFinished()
+    {
+        foreach (var job in Jobs.Where(x => x.IsFinished).ToArray()) Jobs.Remove(job);
+    }
+
+    private async Task PumpAsync()
+    {
+        while (!_disposed && Jobs.FirstOrDefault(x => x.State == DownloadState.Waiting) is { } job)
+        {
+            _active = job;
+            using var cancel = new CancellationTokenSource();
+            _activeCancel = cancel;
+            job.State = DownloadState.Downloading;
+            _lastUiProgress = 0;
+            try
+            {
+                await SafeUrl.EnsurePublicHostAsync(SafeUrl.Parse(job.Url), cancel.Token);
+                var spotify = SafeUrl.IsSpotifyMusic(SafeUrl.Parse(job.Url));
+                var search = spotify ? $"{job.Artist} {job.Title} official audio" : null;
+                var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search),
+                    line => ProcessLine(job, line), cancel.Token);
+                job.State = exit == 0 ? DownloadState.Completed : DownloadState.Failed;
+                if (exit == 0) job.Progress = 100;
+                else job.Error = $"O yt-dlp terminou com código {exit}.";
+            }
+            catch (OperationCanceledException)
+            {
+                job.State = DownloadState.Cancelled;
+            }
+            catch (Exception ex)
+            {
+                job.State = DownloadState.Failed;
+                job.Error = SafeUrl.RedactInline(ex.Message);
+                Log?.Invoke(job.Error);
+            }
+            finally
+            {
+                Finished?.Invoke(job);
+                _active = null;
+                _activeCancel = null;
+            }
+        }
+    }
+
+    private void ProcessLine(DownloadJob job, string line)
+    {
+        if (line.StartsWith("MONODROP_FILE:", StringComparison.Ordinal))
+        {
+            var path = line["MONODROP_FILE:".Length..].Trim();
+            _dispatcher.BeginInvoke(() =>
+            {
+                try
+                {
+                    var full = Path.GetFullPath(path);
+                    var root = Path.GetFullPath(job.Options.OutputDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full)) job.OutputPath = full;
+                }
+                catch (Exception) { }
+            });
+            return;
+        }
+        if (line.Contains("[ExtractAudio]", StringComparison.Ordinal) ||
+            line.Contains("[VideoRemuxer]", StringComparison.Ordinal) ||
+            line.Contains("[Merger]", StringComparison.Ordinal))
+            _dispatcher.BeginInvoke(() => { if (!job.IsFinished) job.State = DownloadState.Converting; });
+        else if (line.Contains("[MoveFiles]", StringComparison.Ordinal))
+            _dispatcher.BeginInvoke(() => { if (!job.IsFinished) job.State = DownloadState.Finalizing; });
+
+        var percent = Percent.Match(line);
+        if (percent.Success)
+        {
+            var now = Environment.TickCount64;
+            if (now - Interlocked.Read(ref _lastUiProgress) >= 100 || line.Contains("100%", StringComparison.Ordinal))
+            {
+                Interlocked.Exchange(ref _lastUiProgress, now);
+                if (double.TryParse(percent.Groups[1].Value.Replace(',', '.'),
+                    System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value))
+                {
+                    var speed = Speed.Match(line);
+                    var eta = Eta.Match(line);
+                    var size = Size.Match(line);
+                    _dispatcher.BeginInvoke(() =>
+                    {
+                        if (job.IsFinished) return;
+                        job.Progress = Math.Clamp(value, 0, 100);
+                        if (speed.Success) job.Speed = speed.Groups[1].Value;
+                        if (eta.Success) job.Eta = eta.Groups[1].Value;
+                        if (size.Success) job.Size = size.Groups[1].Value;
+                    });
+                }
+            }
+        }
+        // Keep technical logs bounded in the view and never expose query strings or tokens.
+        if (!line.StartsWith("[download]", StringComparison.Ordinal) || line.Contains("100%", StringComparison.Ordinal))
+            _dispatcher.BeginInvoke(() => Log?.Invoke(SafeUrl.RedactInline(line)));
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        CancelAll();
+    }
+}

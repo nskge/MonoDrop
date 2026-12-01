@@ -7,9 +7,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MonoDrop</AssemblyName>
     <RootNamespace>MonoDrop</RootNamespace>
+    <ApplicationIcon>Assets/monodrop.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="checks/**/*.cs" />
     <Resource Include="Assets/monodrop-logo.jpg" />
+    <Resource Include="Assets/monodrop-logo-transparent.png" />
+    <Resource Include="Assets/monodrop.ico" />
+    <Resource Include="Assets/Fonts/*.ttf" />
+    <Resource Include="Assets/Icons/*.svg" />
   </ItemGroup>
 </Project>

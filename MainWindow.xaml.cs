@@ -2,14 +2,12 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace MonoDrop;
@@ -17,34 +15,91 @@ namespace MonoDrop;
 public partial class MainWindow : Window
 {
     private readonly AppSettings _settings;
-    private readonly ObservableCollection<DownloadItem> _queue = [];
+    private readonly ProcessRunner _runner;
+    private readonly MediaAnalyzer _analyzer;
+    private readonly DownloadManager _downloads;
+    private readonly ThumbnailService _thumbnails = new();
+    private readonly SemaphoreSlim _metadataGate = new(3);
+    private readonly HashSet<TrackInfo> _enrichingTracks = [];
+    private readonly ObservableCollection<DownloadJob> _recentJobs = [];
+    private readonly ObservableCollection<TrackInfo> _visibleTracks = [];
     private readonly ObservableCollection<HistoryEntry> _history = [];
-    private CancellationTokenSource? _cancel;
-    private DownloadItem? _activeItem;
+    private DispatcherTimer? _debounce;
+    private DispatcherTimer? _toastTimer;
+    private CancellationTokenSource? _analysisCancel;
+    private CancellationTokenSource? _imageCancel;
+    private Task? _analysisTask;
+    private MediaAnalysis? _analysis;
     private bool _audioOnly;
+    private bool _sidebarCollapsed;
+    private bool _sidebarManuallyCollapsed;
+    private bool _trackListMode;
+    private bool _shutdownReady;
     private string _mode = "single";
-    private string? _analyzedUrl;
-    private string? _analyzedTitle;
-    private static readonly Regex PercentPattern = new(@"\[download\]\s+([0-9]+(?:[.,][0-9]+)?)%", RegexOptions.Compiled);
+    private string _outputDirectory = "";
+    private string _analysisInput = "";
+    private bool _analysisAutomatic;
+    private int _toastVersion;
+    private int _gridShown = 60;
 
     public MainWindow()
     {
         InitializeComponent();
         _settings = AppSettings.Load();
-        HomeQueueList.ItemsSource = _queue;
-        QueueList.ItemsSource = _queue;
+        Localization.SetLanguage(_settings.Language);
+        LegacyCookieArtifactCleanup.CleanupStaleLeases();
+        _outputDirectory = _settings.OutputDirectory;
+        var executable = ToolLocator.Find("yt-dlp.exe") ?? "yt-dlp.exe";
+        _runner = new ProcessRunner(executable);
+        _analyzer = new MediaAnalyzer(_runner);
+        _downloads = new DownloadManager(_runner, Dispatcher);
+        _downloads.Log += AppendLog;
+        _downloads.Finished += DownloadFinished;
+        _downloads.Jobs.CollectionChanged += (_, _) => RefreshQueue();
+        HomeQueueList.ItemsSource = _recentJobs;
+        QueueList.ItemsSource = _downloads.Jobs;
+        TrackGrid.ItemsSource = _visibleTracks;
+        TrackList.ItemsSource = _visibleTracks;
         HistoryList.ItemsSource = _history;
-        _queue.CollectionChanged += (_, _) => UpdateQueueSummary();
-        _history.CollectionChanged += (_, _) => EmptyHistoryText.Visibility = _history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        OutputBox.Text = _settings.OutputDirectory;
+        HomeNav.ToolTip = "Início";
+        QueueNav.ToolTip = "Fila de downloads";
+        HistoryNav.ToolTip = "Histórico";
+        SettingsNav.ToolTip = "Configurações";
+        _history.CollectionChanged += (_, _) => EmptyHistoryPanel.Visibility = _history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        OutputBox.Text = _outputDirectory;
         NameBox.ItemsSource = DownloadOptions.NameStyles;
         NameBox.SelectedItem = DownloadOptions.NameStyles.Contains(_settings.NameStyle) ? _settings.NameStyle : "Título";
+        LanguageBox.SelectedValue = _settings.Language;
         CoverBox.IsChecked = _settings.CoverArt;
+        AnimateBackgroundBox.IsChecked = _settings.AnimateBackground;
+        BackgroundWave.IsAnimated = _settings.AnimateBackground;
+        BackgroundWave.Visibility = _settings.AnimateBackground ? Visibility.Visible : Visibility.Collapsed;
         _audioOnly = _settings.AudioOnly;
         UpdateKind();
-        SetMode(_settings.Playlist ? "playlist" : "single");
+        SetMode("single");
         Navigate("home");
-        UpdateQueueSummary();
+        UpdateOutputDisplay();
+        RefreshQueue();
+        if (AppSettings.LastWarning is { } warning) StatusText.Text = warning;
+        _debounce = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(750) };
+        _debounce.Tick += async (_, _) =>
+        {
+            _debounce.Stop();
+            if (_analysisCancel is not null) return;
+            var text = UrlsBox.Text.Trim();
+            if (text.Length < 12 || text.Contains('\n') || _analysis?.SourceUrl == text) return;
+            try { SafeUrl.Parse(text); }
+            catch (ArgumentException) { return; }
+            await BeginAnalysisAsync(automatic: true);
+        };
+        Loaded += (_, _) =>
+        {
+            UpdateResponsive();
+            if (SystemParameters.ClientAreaAnimation)
+                BrandLogo.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(450)));
+            else BrandLogo.Opacity = 1;
+        };
+        Localization.Attach(this);
     }
 
     private void NavigateClicked(object sender, RoutedEventArgs e) => Navigate((string)((Button)sender).Tag);
@@ -58,33 +113,35 @@ public partial class MainWindow : Window
         foreach (var button in new[] { HomeNav, QueueNav, HistoryNav, SettingsNav })
         {
             var selected = (string)button.Tag == page;
-            button.Background = new SolidColorBrush(selected ? Color.FromRgb(42, 42, 42) : Colors.Transparent);
-            button.BorderBrush = new SolidColorBrush(selected ? Color.FromRgb(102, 102, 102) : Colors.Transparent);
+            button.Background = selected ? (Brush)FindResource("HoverBrush") : Brushes.Transparent;
+            button.BorderBrush = selected ? (Brush)FindResource("BorderBrush") : Brushes.Transparent;
         }
+        SlideY(ActiveNavRail, page switch { "queue" => 44, "history" => 88, "settings" => 132, _ => 0 });
+        var view = page switch { "queue" => QueueView, "history" => HistoryView, "settings" => SettingsView, _ => HomeView };
+        if (IsLoaded) Enter(view);
     }
 
-    private void ModeClicked(object sender, RoutedEventArgs e) => SetMode((string)((Button)sender).Tag);
-    private void SwitchModeClicked(object sender, RoutedEventArgs e) => SetMode(_mode == "single" ? "playlist" : _mode == "playlist" ? "batch" : "single");
-
-    private void SetMode(string mode)
+    private void SetMode(string mode, bool animate = false)
     {
         _mode = mode;
-        UrlsBox.Height = mode == "batch" ? 88 : 30;
-        UrlsBox.AcceptsReturn = mode == "batch";
-        UrlPlaceholder.Text = mode == "batch" ? "Cole vários links, um por linha..." : mode == "playlist" ? "Cole o link de uma playlist ou set..." : "Cole um link aqui...";
-        ModeHelpTitle.Text = mode == "single" ? "Playlist / Lote" : mode == "playlist" ? "Playlist inteira" : "Links em massa";
-        ModeHelpText.Text = mode == "single" ? "Mude para Playlist / Lote quando quiser baixar todos os itens de uma lista." : mode == "playlist" ? "O yt-dlp baixa os itens da playlist em sequência dentro de um único trabalho." : "Cole vários links, um por linha. Cada link aparece separadamente na fila.";
-        foreach (var button in new[] { SingleModeButton, PlaylistModeButton, BatchModeButton })
+        // Keep the input size stable when switching between one item and a playlist.
+        UrlPlaceholder.Text = mode switch
         {
-            var selected = (string)button.Tag == mode;
-            button.Style = (Style)FindResource(selected ? "LightButton" : "OutlineButton");
-            button.Background = new SolidColorBrush(selected ? Colors.White : Color.FromRgb(27, 27, 27));
-            button.Foreground = new SolidColorBrush(selected ? Colors.Black : Colors.White);
-            button.BorderBrush = new SolidColorBrush(selected ? Colors.White : Colors.Transparent);
-        }
+            "playlist" => "Cole o link de uma playlist, álbum ou set...",
+            _ => "Cole um link aqui..."
+        };
+        UpdateInputSummary();
+        PlaylistPanel.Visibility = _analysis?.IsCollection == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void KindClicked(object sender, RoutedEventArgs e)
+    {
+        SaveCurrentFormat();
+        _audioOnly = (string)((Button)sender).Tag == "audio";
+        UpdateKind();
+    }
+
+    private void SaveCurrentFormat()
     {
         if (_audioOnly)
         {
@@ -96,14 +153,12 @@ public partial class MainWindow : Window
             _settings.VideoFormat = FormatBox.SelectedItem?.ToString() ?? _settings.VideoFormat;
             _settings.VideoQuality = QualityBox.SelectedItem?.ToString() ?? _settings.VideoQuality;
         }
-        _audioOnly = (string)((Button)sender).Tag == "audio";
-        UpdateKind();
     }
 
     private void UpdateKind()
     {
-        PageTitle.Text = _audioOnly ? "Baixar música" : "Baixar vídeo";
-        DownloadButton.Content = _audioOnly ? "↓   Baixar música" : "↓   Baixar vídeo";
+        PageTitle.Text = _audioOnly ? "Sua próxima faixa." : "Seu próximo vídeo.";
+        DownloadButtonText.Text = _audioOnly ? "Baixar música" : "Baixar vídeo";
         FormatBox.ItemsSource = _audioOnly ? DownloadOptions.AudioFormats : DownloadOptions.VideoFormats;
         QualityBox.ItemsSource = _audioOnly ? DownloadOptions.AudioQualities : DownloadOptions.VideoQualities;
         var format = _audioOnly ? _settings.AudioFormat : _settings.VideoFormat;
@@ -111,279 +166,771 @@ public partial class MainWindow : Window
         FormatBox.SelectedItem = FormatBox.Items.Contains(format) ? format : FormatBox.Items[0];
         QualityBox.SelectedItem = QualityBox.Items.Contains(quality) ? quality : QualityBox.Items[0];
         CoverBox.Visibility = _audioOnly ? Visibility.Visible : Visibility.Collapsed;
-        AudioKindButton.Style = (Style)FindResource(_audioOnly ? "LightButton" : "OutlineButton");
-        VideoKindButton.Style = (Style)FindResource(_audioOnly ? "OutlineButton" : "LightButton");
-        AudioKindButton.Background = new SolidColorBrush(_audioOnly ? Colors.White : Color.FromRgb(22, 22, 22));
-        AudioKindButton.Foreground = new SolidColorBrush(_audioOnly ? Colors.Black : Colors.White);
-        VideoKindButton.Background = new SolidColorBrush(_audioOnly ? Color.FromRgb(22, 22, 22) : Colors.White);
-        VideoKindButton.Foreground = new SolidColorBrush(_audioOnly ? Colors.White : Colors.Black);
+        AudioKindButton.Background = Brushes.Transparent;
+        AudioKindButton.Foreground = _audioOnly ? (Brush)FindResource("InkBrush") : (Brush)FindResource("PrimaryBrush");
+        VideoKindButton.Background = Brushes.Transparent;
+        VideoKindButton.Foreground = _audioOnly ? (Brush)FindResource("PrimaryBrush") : (Brush)FindResource("InkBrush");
+        Slide(KindIndicator, _audioOnly ? 0 : 100);
     }
 
     private void UrlsChanged(object sender, TextChangedEventArgs e)
     {
-        if (UrlPlaceholder is not null) UrlPlaceholder.Visibility = string.IsNullOrWhiteSpace(UrlsBox.Text) ? Visibility.Visible : Visibility.Collapsed;
-        if (_analyzedUrl != UrlsBox?.Text.Trim())
+        if (UrlPlaceholder is null || UrlsBox is null) return;
+        if (_analysisCancel is not null && _analysisInput != UrlsBox.Text) _analysisCancel.Cancel();
+        UrlPlaceholder.Visibility = string.IsNullOrWhiteSpace(UrlsBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        if (_analysis is not null && _analysis.SourceUrl != UrlsBox.Text.Trim())
         {
-            _analyzedUrl = null;
-            _analyzedTitle = null;
+            _analysis = null;
+            ResetPreview();
+        }
+        UpdateInputSummary();
+        UpdatePlatformHint();
+        _debounce?.Stop();
+        _debounce?.Start();
+    }
+
+    private void UpdateInputSummary()
+    {
+        if (InputSummary is null || UrlsBox is null) return;
+        InputSummary.Text = _mode == "playlist"
+            ? "A lista será identificada antes de qualquer download."
+            : "A análise não inicia o download.";
+    }
+
+    private void UpdatePlatformHint()
+    {
+        if (PlatformHint is null) return;
+        var input = UrlsBox.Text.Trim();
+        if (input.Length == 0) { PlatformHint.Text = ""; PlatformHint.ToolTip = null; return; }
+        try
+        {
+            var uri = SafeUrl.Parse(input);
+            PlatformHint.Text = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+                ? uri.Host[4..] : uri.Host;
+            PlatformHint.ToolTip = uri.Host;
+        }
+        catch (ArgumentException) { PlatformHint.Text = "Verifique o link"; PlatformHint.ToolTip = null; }
+    }
+
+    private string[] Lines() => UrlsBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private void ClearUrlsClicked(object sender, RoutedEventArgs e) => UrlsBox.Clear();
+    private void PasteClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (Clipboard.ContainsText()) UrlsBox.Text = Clipboard.GetText().Trim();
+        }
+        catch (System.Runtime.InteropServices.ExternalException) { ShowError("Não foi possível ler a área de transferência."); }
+    }
+
+    private async void AnalyzeClicked(object sender, RoutedEventArgs e)
+    {
+        if (_analysisCancel is not null)
+        {
+            if (!_analysisAutomatic) _analysisCancel.Cancel();
+            return;
+        }
+        if (_analysis?.SourceUrl == UrlsBox.Text.Trim()) return;
+        await BeginAnalysisAsync(automatic: false);
+    }
+
+    private void CancelAnalysisClicked(object sender, RoutedEventArgs e) => _analysisCancel?.Cancel();
+
+    private async Task BeginAnalysisAsync(bool automatic)
+    {
+        if (_analysisCancel is not null) return;
+        var urls = Lines();
+        if (urls.Length == 0) { if (!automatic) ShowError("Cole pelo menos um link."); return; }
+        if (urls.Length > 1) { if (!automatic) ShowError("Cole apenas um link por vez."); return; }
+        if (ToolLocator.Find("yt-dlp.exe") is null) { if (!automatic) ShowError("yt-dlp.exe não encontrado ao lado do app, na Área de Trabalho ou no PATH."); return; }
+        _debounce?.Stop();
+        _analysisCancel = new CancellationTokenSource();
+        _analysisAutomatic = automatic;
+        _analysisInput = UrlsBox.Text;
+        _imageCancel?.Cancel();
+        _imageCancel?.Dispose();
+        _imageCancel = new CancellationTokenSource();
+        AnalyzeButton.IsEnabled = true;
+        AnalyzeButton.ToolTip = automatic ? "Identificação automática em andamento" : "Cancelar análise";
+        AnalyzeIcon.Kind = automatic ? "Search" : "X";
+        AnalyzeButtonText.Text = automatic ? "Analisando" : "Cancelar";
+        ResultCard.Visibility = Visibility.Collapsed;
+        EmptyState.Visibility = Visibility.Visible;
+        EmptyStateTitle.Text = "Identificando conteúdo";
+        EmptyStateSubtitle.Text = "Buscando metadados; o download ainda não começou.";
+        AnalysisProgress.Visibility = Visibility.Visible;
+        PreviewBadge.Text = "Analisando...";
+        PreviewTitle.Text = "Identificando conteúdo";
+        PreviewSubtitle.Text = "A análise pode ser cancelada";
+        StatusText.Text = "Analisando links";
+        _analysisTask = AnalyzeCoreAsync(urls, _analysisCancel.Token);
+        try { await _analysisTask; }
+        catch (OperationCanceledException)
+        {
+            PreviewBadge.Text = "Análise cancelada";
+            StatusText.Text = "Análise cancelada";
+            EmptyStateTitle.Text = "Análise cancelada";
+            EmptyStateSubtitle.Text = "Você pode tentar novamente quando quiser.";
+        }
+        catch (Exception ex)
+        {
+            PreviewBadge.Text = "Falha na análise";
+            PreviewTitle.Text = "Não foi possível identificar";
+            PreviewSubtitle.Text = SanitizeDiagnostic(ex.Message);
+            PreviewMeta.Text = "Verifique o endereço ou tente novamente.";
+            StatusText.Text = "Análise falhou";
+            EmptyStateTitle.Text = "Não foi possível identificar";
+            EmptyStateSubtitle.Text = FriendlyAnalysisError(ex.Message, urls[0]);
+            AppendLog(ex.Message);
+        }
+        finally
+        {
+            _analysisCancel.Dispose();
+            _analysisCancel = null;
+            _analysisAutomatic = false;
+            _analysisTask = null;
+            AnalyzeButton.ToolTip = "Identificar conteúdo";
+            AnalyzeIcon.Kind = "Search";
+            AnalyzeButtonText.Text = "Analisar";
+            AnalysisProgress.Visibility = Visibility.Collapsed;
         }
     }
 
-    private void ClearUrlsClicked(object sender, RoutedEventArgs e) => UrlsBox.Clear();
-
-    private DownloadOptions ReadOptions()
+    private async Task AnalyzeCoreAsync(string[] urls, CancellationToken token)
     {
-        var urls = UrlsBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (_mode != "batch" && urls.Length > 1) throw new ArgumentException("Use Links em massa para colar vários links.");
+        var url = urls[0];
+        var uri = SafeUrl.Parse(url);
+        var spotify = SafeUrl.IsSpotifyMusic(uri);
+        var analysis = spotify
+            ? await SpotifySource.AnalyzeAsync(url, token)
+            : await _analyzer.AnalyzeAsync(url, token);
+        token.ThrowIfCancellationRequested();
+        if (!string.Equals(url, UrlsBox.Text.Trim(), StringComparison.Ordinal)) return;
+        if (spotify && !_audioOnly)
+        {
+            SaveCurrentFormat();
+            _audioOnly = true;
+            UpdateKind();
+        }
+        ApplyAnalysis(analysis);
+        StatusText.Text = analysis.IsCollection ? "Playlist identificada; escolha as faixas." : "Mídia identificada; revise as opções.";
+        RequestTrackDetails();
+        _ = LoadImagesAsync(analysis, _imageCancel!.Token);
+    }
+
+    private void ApplyAnalysis(MediaAnalysis analysis)
+    {
+        _analysis = analysis;
+        EmptyState.Visibility = Visibility.Collapsed;
+        ResultCard.Visibility = Visibility.Visible;
+        Enter(ResultCard);
+        PreviewBadge.Text = analysis.Kind switch
+        {
+            MediaKind.Album => "Álbum identificado",
+            MediaKind.Set => "Set identificado",
+            MediaKind.Playlist => "Playlist identificada",
+            MediaKind.Video => "Vídeo identificado",
+            _ => "Música identificada"
+        };
+        PreviewTitle.Text = analysis.Title;
+        PreviewSubtitle.Text = analysis.Artist;
+        var duration = analysis.Duration?.ToString(@"h\:mm\:ss") ?? "duração não informada";
+        PreviewMeta.Text = $"{analysis.Platform}  ·  {duration}" +
+                           (analysis.OriginalQuality is { } quality ? $"  ·  {quality}" : "");
+        PreviewImage.Source = null;
+        OpenSourceButton.IsEnabled = true;
+        if (analysis.IsCollection)
+        {
+            PlaylistPanel.Visibility = Visibility.Visible;
+            PlaylistCount.Text = Localization.Format("{0} faixas encontradas", analysis.ReportedCount ?? analysis.Tracks.Count) +
+                (analysis.Duration is { } total ? "  ·  " + total.ToString(@"hh\:mm\:ss", Localization.CurrentCulture) : "");
+            PlaylistNotice.Text = analysis.Truncated ?
+                (analysis.Platform == "Spotify" ? "O Spotify limitou a lista pública; apenas as faixas exibidas podem ser selecionadas." : "A lista excede 2.000 itens; esta análise mostra os primeiros 2.000.") : "";
+            _gridShown = 60;
+            foreach (var track in analysis.Tracks) track.PropertyChanged += TrackPropertyChanged;
+            RefreshTracks();
+            if (_mode != "playlist") SetMode("playlist");
+        }
+        else PlaylistPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task LoadImagesAsync(MediaAnalysis analysis, CancellationToken token)
+    {
+        try
+        {
+            var image = await _thumbnails.FirstAvailableAsync(analysis.ThumbnailCandidates, token);
+            if (token.IsCancellationRequested || _analysis != analysis) return;
+            PreviewImage.Source = image;
+            if (image is not null && SystemParameters.ClientAreaAnimation)
+                PreviewImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
+            await LoadVisibleTrackImagesAsync(token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AppendLog("Não foi possível carregar a capa: " + SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private async Task LoadVisibleTrackImagesAsync(CancellationToken token)
+    {
+        var tracks = _visibleTracks.Where(x => x.Thumbnail is null && x.ThumbnailUrl is not null).Take(60).ToArray();
+        var tasks = tracks.Select(async track =>
+        {
+            var image = await _thumbnails.GetAsync(track.ThumbnailUrl!, token);
+            if (!token.IsCancellationRequested) track.Thumbnail = image;
+        });
+        try { await Task.WhenAll(tasks); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { AppendLog("Não foi possível carregar uma miniatura: " + SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private void TrackPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(TrackInfo.Selected)) UpdateSelectedCount();
+    }
+
+    private void TrackSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (TrackGrid is not null)
+        {
+            RefreshTracks();
+            RequestVisibleTrackImages();
+            RequestTrackDetails();
+        }
+    }
+
+    private void RequestTrackDetails()
+    {
+        if (_imageCancel is not { IsCancellationRequested: false } imageCancel) return;
+        foreach (var track in _visibleTracks.Where(x => x.NeedsEnrichment && x.Url is not null).Take(60))
+        {
+            if (!_enrichingTracks.Add(track)) continue;
+            _ = EnrichTrackAsync(track, imageCancel.Token);
+        }
+        UpdateTrackNotice();
+    }
+
+    private async Task EnrichTrackAsync(TrackInfo track, CancellationToken token)
+    {
+        var entered = false;
+        try
+        {
+            await _metadataGate.WaitAsync(token);
+            entered = true;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            var details = await _analyzer.AnalyzeAsync(track.Url!, timeout.Token, singleItem: true);
+            if (token.IsCancellationRequested) return;
+            if (details.Title is not ("Mídia sem título" or "Playlist sem título")) track.Title = details.Title;
+            if (details.Artist is not "Autor não informado") track.Artist = details.Artist;
+            track.Duration ??= details.Duration;
+            track.ThumbnailUrl ??= details.ThumbnailCandidates.FirstOrDefault();
+            if (track.Thumbnail is null && track.ThumbnailUrl is not null)
+                track.Thumbnail = await _thumbnails.GetAsync(track.ThumbnailUrl, token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppendLog("Metadados de uma faixa indisponíveis: " + SafeUrl.RedactInline(ex.Message));
+        }
+        finally
+        {
+            if (entered) _metadataGate.Release();
+            if (!token.IsCancellationRequested)
+            {
+                if (track.Title == "Identificando faixa…") track.Title = "Título indisponível";
+                track.NeedsEnrichment = false;
+            }
+            _enrichingTracks.Remove(track);
+            UpdateTrackNotice();
+        }
+    }
+
+    private void UpdateTrackNotice()
+    {
+        if (_analysis is not { IsCollection: true } analysis) return;
+        var pending = analysis.Tracks.Count(x => _enrichingTracks.Contains(x));
+        var truncatedNotice = !analysis.Truncated ? "" : analysis.Platform == "Spotify"
+            ? Localization.Translate("O Spotify limitou a lista pública. ")
+            : Localization.Translate("A lista mostra os primeiros 2.000 itens. ");
+        var pendingNotice = pending > 0
+            ? Localization.Format("Identificando detalhes de {0} faixa(s) em segundo plano…", pending)
+            : "";
+        PlaylistNotice.Text = truncatedNotice + pendingNotice;
+    }
+    private void RequestVisibleTrackImages()
+    {
+        if (_imageCancel is { IsCancellationRequested: false }) _ = LoadVisibleTrackImagesAsync(_imageCancel.Token);
+    }
+
+    private void RefreshTracks()
+    {
+        _visibleTracks.Clear();
+        if (_analysis is null) return;
+        var query = TrackSearchBox.Text.Trim();
+        var filtered = _analysis.Tracks.Where(x => query.Length == 0 ||
+            x.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            x.Artist.Contains(query, StringComparison.OrdinalIgnoreCase));
+        var matching = filtered.ToArray();
+        foreach (var track in _trackListMode ? matching : matching.Take(_gridShown)) _visibleTracks.Add(track);
+        MoreTracksButton.Visibility = !_trackListMode && matching.Length > _gridShown ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSelectedCount();
+    }
+
+    private void UpdateSelectedCount()
+    {
+        if (_analysis is null) return;
+        var available = _analysis.Tracks.Count(x => x.IsAvailable);
+        var selected = _analysis.Tracks.Count(x => x.Selected && x.IsAvailable);
+        SelectedCount.Text = Localization.Format("{0} de {1} selecionadas", selected, available);
+        if (DownloadSelectedButton.Content is StackPanel panel && panel.Children.OfType<TextBlock>().FirstOrDefault() is { } label)
+            label.Text = selected == available && available > 0 ? "Baixar todas" : "Baixar selecionadas";
+    }
+
+    private void SelectAllTracksClicked(object sender, RoutedEventArgs e)
+    {
+        if (_analysis is null) return;
+        foreach (var track in _analysis.Tracks.Where(x => x.IsAvailable)) track.Selected = true;
+    }
+
+    private void SelectNoTracksClicked(object sender, RoutedEventArgs e)
+    {
+        if (_analysis is null) return;
+        foreach (var track in _analysis.Tracks) track.Selected = false;
+    }
+
+    private void ToggleTrackViewClicked(object sender, RoutedEventArgs e)
+    {
+        _trackListMode = !_trackListMode;
+        TrackGrid.Visibility = _trackListMode ? Visibility.Collapsed : Visibility.Visible;
+        TrackList.Visibility = _trackListMode ? Visibility.Visible : Visibility.Collapsed;
+        TrackViewIcon.Kind = _trackListMode ? "Grid" : "List";
+        RefreshTracks();
+        RequestVisibleTrackImages();
+        RequestTrackDetails();
+    }
+
+    private void MoreTracksClicked(object sender, RoutedEventArgs e)
+    {
+        _gridShown += 60;
+        RefreshTracks();
+        RequestVisibleTrackImages();
+        RequestTrackDetails();
+    }
+
+    private void ResetPreview()
+    {
+        ResultCard.Visibility = Visibility.Collapsed;
+        EmptyState.Visibility = Visibility.Visible;
+        EmptyStateTitle.Text = "O que vamos salvar?";
+        EmptyStateSubtitle.Text = "Cole uma música, vídeo ou playlist para ver detalhes antes de baixar.";
+        AnalysisProgress.Visibility = Visibility.Collapsed;
+        PreviewBadge.Text = "Pronto para analisar";
+        PreviewTitle.Text = "Sua mídia aparece aqui";
+        PreviewSubtitle.Text = "Cole um link para começar";
+        PreviewMeta.Text = "Metadados e formatos serão identificados";
+        PreviewImage.Source = null;
+        PlaylistPanel.Visibility = Visibility.Collapsed;
+        OpenSourceButton.IsEnabled = false;
+        _imageCancel?.Cancel();
+    }
+
+    private void OpenSourceClicked(object sender, RoutedEventArgs e)
+    {
+        if (_analysis is null) return;
+        try
+        {
+            var url = SafeUrl.Parse(_analysis.CanonicalUrl);
+            Process.Start(new ProcessStartInfo { FileName = url.AbsoluteUri, UseShellExecute = true });
+        }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private DownloadOptions CurrentOptions(IReadOnlyList<string> urls, bool playlist)
+    {
         var options = new DownloadOptions(urls, _audioOnly,
-            FormatBox.SelectedItem?.ToString() ?? "", QualityBox.SelectedItem?.ToString() ?? "",
-            OutputBox.Text.Trim(), NameBox.SelectedItem?.ToString() ?? "", _mode == "playlist",
+            FormatBox.SelectedItem?.ToString() ?? "",
+            QualityBox.SelectedItem?.ToString() ?? "",
+            _outputDirectory.Trim(),
+            NameBox.SelectedItem?.ToString() ?? "",
+            playlist,
             _audioOnly && CoverBox.IsChecked == true);
         options.Validate();
         return options;
     }
 
-    private async void AnalyzeClicked(object sender, RoutedEventArgs e)
+    private void DownloadClicked(object sender, RoutedEventArgs e)
     {
+        if (_analysis is null || _analysis.SourceUrl != UrlsBox.Text.Trim())
+        {
+            ShowError("Analise e revise o conteúdo antes de baixar.");
+            return;
+        }
+        if (_analysis?.IsCollection == true) { DownloadSelectedTracksClicked(sender, e); return; }
+        var urls = Lines();
+        if (urls.Length != 1) { ShowError("Cole um link válido."); return; }
         try
         {
-            var options = ReadOptions();
-            var executable = ToolLocator.Find("yt-dlp.exe") ?? throw new InvalidOperationException("yt-dlp.exe não encontrado.");
-            AnalyzeButton.IsEnabled = false;
-            PreviewBadge.Text = "Analisando link...";
-            PreviewTitle.Text = "Buscando informações";
-            PreviewSubtitle.Text = "Aguarde um momento";
-            using var process = new Process();
-            process.StartInfo = new ProcessStartInfo
-            {
-                FileName = executable, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8,
-                StandardErrorEncoding = System.Text.Encoding.UTF8
-            };
-            foreach (var arg in new[] { "--ignore-config", "--skip-download", "--dump-single-json", _mode == "playlist" ? "--flat-playlist" : "--no-playlist", options.Urls[0] })
-                process.StartInfo.ArgumentList.Add(arg);
-            process.Start();
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            var stderrTask = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-            var output = await stdoutTask;
-            var error = await stderrTask;
-            if (process.ExitCode != 0) throw new InvalidOperationException(error.Trim().Split('\n').LastOrDefault()?.Trim() ?? "Falha ao analisar o link.");
-            using var doc = JsonDocument.Parse(output);
-            var root = doc.RootElement;
-            var title = ReadJsonString(root, "title") ?? "Mídia identificada";
-            var uploader = ReadJsonString(root, "uploader") ?? ReadJsonString(root, "channel") ?? "Origem não informada";
-            var source = ReadJsonString(root, "extractor_key") ?? "yt-dlp";
-            var duration = root.TryGetProperty("duration", out var durationProperty) && durationProperty.ValueKind == JsonValueKind.Number
-                ? TimeSpan.FromSeconds(durationProperty.GetDouble()).ToString(@"m\:ss") : "Duração variável";
-            PreviewBadge.Text = "✓  Mídia identificada";
-            PreviewTitle.Text = title;
-            PreviewSubtitle.Text = uploader;
-            PreviewMeta.Text = $"{source}  •  {duration}";
-            _analyzedUrl = options.Urls[0];
-            _analyzedTitle = title;
-            var thumbnail = ReadJsonString(root, "thumbnail");
-            if (Uri.TryCreate(thumbnail, UriKind.Absolute, out var imageUri))
-            {
-                try { PreviewImage.Source = new BitmapImage(imageUri); PreviewImage.Visibility = Visibility.Visible; }
-                catch (Exception) { PreviewImage.Visibility = Visibility.Collapsed; }
-            }
-            else PreviewImage.Visibility = Visibility.Collapsed;
+            var options = CurrentOptions(urls, false);
+            Enqueue([CreateJob(urls[0], _analysis?.Title ?? SafeUrl.Redact(urls[0]), _analysis?.Artist ?? "", options, true)]);
         }
-        catch (Exception ex)
-        {
-            PreviewBadge.Text = "Não foi possível analisar";
-            PreviewTitle.Text = "Link sem prévia";
-            PreviewSubtitle.Text = ex.Message;
-            PreviewMeta.Text = "Confira o link e tente novamente";
-            PreviewImage.Visibility = Visibility.Collapsed;
-        }
-        finally { AnalyzeButton.IsEnabled = true; }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 
-    private static string? ReadJsonString(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private async void DownloadClicked(object sender, RoutedEventArgs e)
+    private void DownloadTrackClicked(object sender, RoutedEventArgs e)
     {
-        DownloadOptions options;
-        string executable;
+        if (((Button)sender).Tag is not TrackInfo { Url: { } url } track) return;
         try
         {
-            options = ReadOptions();
-            executable = ToolLocator.Find("yt-dlp.exe") ?? throw new InvalidOperationException("yt-dlp.exe não encontrado. Coloque-o ao lado do app ou no PATH.");
-            if (ToolLocator.Find("ffmpeg.exe") is null || ToolLocator.Find("ffprobe.exe") is null)
-                throw new InvalidOperationException("FFmpeg e ffprobe não encontrados. Instale-os no PATH ou coloque os executáveis ao lado do app.");
-            Directory.CreateDirectory(Path.GetFullPath(options.OutputDirectory));
-            SaveSettings(options);
+            var options = CurrentOptions([url], false);
+            Enqueue([CreateJob(url, track.Title, track.Artist, options, true, track.ThumbnailUrl, track.Thumbnail)]);
         }
-        catch (Exception ex) { ShowError(ex.Message); return; }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
 
-        _cancel = new CancellationTokenSource();
-        SetRunning(true);
-        LogBox.Clear();
-        var items = options.Urls.Select(url => new DownloadItem
-        {
-            Url = url,
-            Title = url == _analyzedUrl && _analyzedTitle is not null ? _analyzedTitle : ShortUrl(url),
-            Detail = $"{options.Format}  •  {options.Quality}",
-            State = "Na fila"
-        }).ToArray();
-        foreach (var item in items) _queue.Add(item);
+    private void DownloadSelectedTracksClicked(object sender, RoutedEventArgs e)
+    {
+        if (_analysis is null) return;
+        var selected = _analysis.Tracks.Where(x => x.Selected && x.Url is not null).ToArray();
+        if (selected.Length == 0) { ShowError("Selecione ao menos uma faixa disponível."); return; }
         try
         {
-            foreach (var item in items)
+            var jobs = selected.Select(track =>
             {
-                _cancel.Token.ThrowIfCancellationRequested();
-                _activeItem = item;
-                item.State = "Baixando";
-                StatusText.Text = $"Baixando {Array.IndexOf(items, item) + 1} de {items.Length}";
-                AppendLog($"→ {item.Url}");
-                var exit = await RunDownloadAsync(executable, options.BuildArguments(item.Url), _cancel.Token);
-                item.State = exit == 0 ? "✓ Concluído" : "Falhou";
-                item.Progress = exit == 0 ? 100 : item.Progress;
-                _history.Insert(0, new HistoryEntry(item.Title, item.Url, exit == 0 ? "Concluído" : "Falhou"));
-                if (exit != 0) AppendLog($"Falha neste link (código {exit}).");
-            }
-            StatusText.Text = items.All(x => x.State == "✓ Concluído") ? "Todos os downloads concluídos" : "Alguns downloads falharam";
+                var options = CurrentOptions([track.Url!], false);
+                return CreateJob(track.Url!, track.Title, track.Artist, options, true, track.ThumbnailUrl, track.Thumbnail);
+            }).ToArray();
+            Enqueue(jobs);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private static DownloadJob CreateJob(string url, string title, string artist, DownloadOptions options,
+        bool singleItem, string? thumbnailUrl = null, System.Windows.Media.Imaging.BitmapSource? thumbnail = null) =>
+        new() { Url = url, Title = title, Artist = artist, Options = options, SingleItem = singleItem, ThumbnailUrl = thumbnailUrl, Thumbnail = thumbnail };
+
+    private void Enqueue(IReadOnlyList<DownloadJob> jobs)
+    {
+        if (ToolLocator.Find("yt-dlp.exe") is null) throw new InvalidOperationException("yt-dlp.exe não encontrado.");
+        if (jobs.Any(x => !x.Options.AudioOnly || x.Options.Format is not ("Original" or "GIF original (se disponível)")) &&
+            (ToolLocator.Find("ffmpeg.exe") is null || ToolLocator.Find("ffprobe.exe") is null))
+            throw new InvalidOperationException("FFmpeg e ffprobe não encontrados.");
+        Directory.CreateDirectory(_outputDirectory);
+        SaveSettings();
+        _downloads.Enqueue(jobs);
+        StatusText.Text = Localization.Format("{0} download(s) adicionado(s) à fila", jobs.Count);
+        ShowToast(jobs.Count == 1 ? "Download adicionado à fila" : Localization.Format("{0} downloads adicionados à fila", jobs.Count), "Download");
+    }
+
+    private void DownloadFinished(DownloadJob job)
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(() => DownloadFinished(job)); return; }
+        _history.Insert(0, new HistoryEntry(job.Title, SafeUrl.Redact(job.Url), job.StateText, job));
+        StatusText.Text = Localization.Format("{0}: {1}", job.Title, Localization.Translate(job.StateText));
+        if (job.State == DownloadState.Completed) ShowToast(Localization.Format("Baixado: {0}", job.Title), "CircleCheck");
+        RefreshQueue();
+    }
+
+    private void RefreshQueue()
+    {
+        _recentJobs.Clear();
+        foreach (var job in _downloads.Jobs.TakeLast(4).Reverse()) _recentJobs.Add(job);
+        QueueHeading.Text = Localization.Format("Downloads ({0})", _downloads.Jobs.Count);
+        EmptyQueuePanel.Visibility = _downloads.Jobs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyQueuePagePanel.Visibility = _downloads.Jobs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ClearCompletedClicked(object sender, RoutedEventArgs e) => _downloads.ClearFinished();
+    private void CancelCurrentClicked(object sender, RoutedEventArgs e) => _downloads.CancelCurrent();
+    private void CancelJobClicked(object sender, RoutedEventArgs e) { if (((Button)sender).Tag is DownloadJob job) _downloads.Cancel(job); }
+    private void RetryJobClicked(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not DownloadJob { CanRetry: true } job) return;
+        try { Enqueue([CreateJob(job.Url, job.Title, job.Artist, job.Options, job.SingleItem, job.ThumbnailUrl, job.Thumbnail)]); }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private void DeleteDownloadedFileClicked(object sender, RoutedEventArgs e)
+    {
+        if (((Button)sender).Tag is not DownloadJob { State: DownloadState.Completed } job) return;
+        if (job.OutputPath is not { } path)
         {
-            if (_activeItem is not null) _activeItem.State = "Cancelado";
-            foreach (var pending in items.Where(x => x.State == "Na fila")) pending.State = "Cancelado";
-            StatusText.Text = "Download cancelado";
-            AppendLog("Download cancelado.");
+            ShowToast("Não encontrei o caminho do arquivo; abra a pasta de saída para conferir", "Trash2");
+            return;
         }
-        catch (Exception ex)
+        if (!File.Exists(path))
         {
-            if (_activeItem is not null) _activeItem.State = "Falhou";
-            StatusText.Text = "Erro no download";
-            AppendLog($"Erro: {ex.Message}");
+            job.OutputPath = null;
+            ShowToast("O arquivo não está mais na pasta de saída", "Trash2");
+            return;
         }
-        finally
+        var fileName = Path.GetFileName(job.OutputPath);
+        if (MessageBox.Show(this, Localization.Format("Excluir o arquivo baixado?\\n\\n{0}", fileName), "MonoDrop",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        try
         {
-            _activeItem = null;
-            _cancel.Dispose();
-            _cancel = null;
-            SetRunning(false);
+            DownloadFileActions.DeleteCompleted(job);
+            job.OutputPath = null;
+            job.State = DownloadState.Deleted;
+            var index = _history.ToList().FindIndex(entry => ReferenceEquals(entry.Job, job));
+            if (index >= 0) _history[index] = _history[index] with { Result = job.StateText };
+            StatusText.Text = Localization.Format("Arquivo excluído: {0}", job.Title);
+            ShowToast("Arquivo excluído", "Trash2");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            ShowError(SafeUrl.RedactInline(ex.Message));
         }
     }
 
-    private static string ShortUrl(string url)
+    private static bool SafeMediaPath(string? path)
     {
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            return uri.Host.Replace("www.", "") + uri.AbsolutePath.TrimEnd('/');
-        return url;
+        if (path is null) return false;
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext is ".mp3" or ".m4a" or ".aac" or ".opus" or ".ogg" or ".flac" or ".wav" or ".mp4" or ".mkv" or ".webm" or ".mov" or ".avi" or ".gif";
     }
 
-    private async Task<int> RunDownloadAsync(string executable, IReadOnlyList<string> args, CancellationToken token)
+    private void OpenDownloadedFileClicked(object sender, RoutedEventArgs e)
     {
-        using var process = new Process();
-        process.StartInfo = new ProcessStartInfo
-        {
-            FileName = executable, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = System.Text.Encoding.UTF8,
-            StandardErrorEncoding = System.Text.Encoding.UTF8
-        };
-        foreach (var arg in args) process.StartInfo.ArgumentList.Add(arg);
-        process.Start();
-        using var registration = token.Register(() =>
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-        });
-        await Task.WhenAll(ReadLinesAsync(process.StandardOutput), ReadLinesAsync(process.StandardError), process.WaitForExitAsync());
-        token.ThrowIfCancellationRequested();
-        return process.ExitCode;
+        if (((Button)sender).Tag is not DownloadJob job || !SafeMediaPath(job.OutputPath)) return;
+        try { Process.Start(new ProcessStartInfo { FileName = job.OutputPath!, UseShellExecute = true }); }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 
-    private async Task ReadLinesAsync(StreamReader reader)
+    private void OpenJobFolderClicked(object sender, RoutedEventArgs e)
     {
-        while (await reader.ReadLineAsync() is { } line)
-        {
-            await Dispatcher.InvokeAsync(() =>
-            {
-                var match = PercentPattern.Match(line);
-                if (match.Success && double.TryParse(match.Groups[1].Value.Replace(',', '.'),
-                    System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var percent) && _activeItem is not null)
-                    _activeItem.Progress = Math.Clamp(percent, 0, 100);
-                AppendLog(line);
-            });
-        }
+        if (((Button)sender).Tag is not DownloadJob { OutputPath: { } path }) return;
+        try { Process.Start(new ProcessStartInfo { FileName = Path.GetDirectoryName(path)!, UseShellExecute = true }); }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
+
+    private void ToggleLogsClicked(object sender, RoutedEventArgs e) => LogPanel.Visibility =
+        LogPanel.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
 
     private void AppendLog(string line)
     {
-        if (string.IsNullOrWhiteSpace(line)) return;
-        if (LogBox.Text.Length > 30_000) LogBox.Text = LogBox.Text[^20_000..];
-        LogBox.AppendText(line + Environment.NewLine);
-        LogBox.ScrollToEnd();
-    }
-
-    private void UpdateQueueSummary()
-    {
-        QueueHeading.Text = $"↓  Downloads ({_queue.Count})";
-        EmptyQueueText.Visibility = _queue.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void ClearCompletedClicked(object sender, RoutedEventArgs e)
-    {
-        foreach (var item in _queue.Where(x => x.State == "✓ Concluído").ToArray()) _queue.Remove(item);
-    }
-
-    private void CancelClicked(object sender, RoutedEventArgs e) => _cancel?.Cancel();
-
-    private void SetRunning(bool running)
-    {
-        DownloadButton.IsEnabled = !running;
-        AnalyzeButton.IsEnabled = !running;
-        CancelButton.IsEnabled = running;
-        UrlsBox.IsEnabled = !running;
-        OutputBox.IsEnabled = !running;
-        BrowseButton.IsEnabled = !running;
-        FormatBox.IsEnabled = !running;
-        QualityBox.IsEnabled = !running;
-        NameBox.IsEnabled = !running;
-        CoverBox.IsEnabled = !running;
-        AudioKindButton.IsEnabled = !running;
-        VideoKindButton.IsEnabled = !running;
-        SingleModeButton.IsEnabled = !running;
-        PlaylistModeButton.IsEnabled = !running;
-        BatchModeButton.IsEnabled = !running;
+        if (string.IsNullOrWhiteSpace(line) || !Dispatcher.CheckAccess()) return;
+        var safe = SanitizeDiagnostic(line);
+        if (LogBox.Text.Length > 35_000) LogBox.Text = LogBox.Text[^20_000..];
+        LogBox.AppendText(Localization.Translate(safe) + Environment.NewLine);
+        if (LogPanel.IsVisible) LogBox.ScrollToEnd();
     }
 
     private void BrowseClicked(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "Escolha a pasta de saída" };
-        if (Directory.Exists(OutputBox.Text)) dialog.InitialDirectory = OutputBox.Text;
-        if (dialog.ShowDialog(this) == true) OutputBox.Text = dialog.FolderName;
+        var dialog = new OpenFolderDialog { Title = Localization.Translate("Escolha a pasta de saída") };
+        if (Directory.Exists(_outputDirectory)) dialog.InitialDirectory = _outputDirectory;
+        if (dialog.ShowDialog(this) == true)
+        {
+            _outputDirectory = dialog.FolderName;
+            OutputBox.Text = _outputDirectory;
+            UpdateOutputDisplay();
+            SaveSettings();
+        }
+    }
+
+    private void SettingsOutputChanged(object sender, TextChangedEventArgs e)
+    {
+        if (OutputBox is null) return;
+        _outputDirectory = OutputBox.Text.Trim();
+        if (CurrentOutputText is not null) UpdateOutputDisplay();
+    }
+
+    private void LanguageSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        Localization.SetLanguage(LanguageBox.SelectedValue?.ToString());
+        _settings.Language = Localization.CurrentLanguage;
+        SaveSettings();
+        Localization.Apply(this);
+        FormatBox.Items.Refresh();
+        QualityBox.Items.Refresh();
+        NameBox.Items.Refresh();
+    }
+
+    private void UpdateOutputDisplay()
+    {
+        CurrentOutputText.Text = string.IsNullOrWhiteSpace(_outputDirectory) ? "Escolha uma pasta" : _outputDirectory;
+        CurrentOutputText.ToolTip = _outputDirectory;
     }
 
     private void OpenFolderClicked(object sender, RoutedEventArgs e)
     {
         try
         {
-            var folder = Path.GetFullPath(OutputBox.Text.Trim());
-            Directory.CreateDirectory(folder);
-            Process.Start(new ProcessStartInfo { FileName = folder, UseShellExecute = true });
+            if (!Path.IsPathFullyQualified(_outputDirectory)) throw new ArgumentException("Escolha uma pasta de saída válida.");
+            Directory.CreateDirectory(_outputDirectory);
+            Process.Start(new ProcessStartInfo { FileName = _outputDirectory, UseShellExecute = true });
         }
-        catch (Exception ex) { ShowError($"Não foi possível abrir a pasta: {ex.Message}"); }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 
-    private void SaveSettings(DownloadOptions options)
+    private void SaveSettings()
     {
-        _settings.OutputDirectory = options.OutputDirectory;
-        _settings.AudioOnly = options.AudioOnly;
-        if (options.AudioOnly) { _settings.AudioFormat = options.Format; _settings.AudioQuality = options.Quality; }
-        else { _settings.VideoFormat = options.Format; _settings.VideoQuality = options.Quality; }
-        _settings.NameStyle = options.NameStyle;
-        _settings.Playlist = options.Playlist;
-        _settings.CoverArt = options.CoverArt;
+        _settings.OutputDirectory = _outputDirectory;
+        _settings.AudioOnly = _audioOnly;
+        SaveCurrentFormat();
+        _settings.NameStyle = NameBox.SelectedItem?.ToString() ?? "Título";
+        _settings.Playlist = _mode == "playlist";
+        _settings.CoverArt = CoverBox.IsChecked == true;
+        _settings.AnimateBackground = AnimateBackgroundBox.IsChecked == true;
+        _settings.Language = Localization.CurrentLanguage;
+        _settings.Playlist = false;
         _settings.Save();
+        if (AppSettings.LastWarning is { } warning) StatusText.Text = warning;
     }
 
-    private void ShowError(string message) => MessageBox.Show(this, message, "MonoDrop", MessageBoxButton.OK, MessageBoxImage.Warning);
+    private void ShowError(string message) => MessageBox.Show(this, Localization.Translate(SanitizeDiagnostic(message)), "MonoDrop", MessageBoxButton.OK, MessageBoxImage.Warning);
+
+    private string SanitizeDiagnostic(string message)
+    {
+        var safe = SafeUrl.RedactInline(message);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(local)) safe = safe.Replace(local, "%LOCALAPPDATA%", StringComparison.OrdinalIgnoreCase);
+        var temporary = Path.GetTempPath();
+        if (!string.IsNullOrWhiteSpace(temporary)) safe = safe.Replace(temporary, "%TEMP%\\", StringComparison.OrdinalIgnoreCase);
+        return safe;
+    }
+
+    private static string FriendlyAnalysisError(string message, string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && SafeUrl.IsSpotifyMusic(uri))
+            return "Não foi possível ler os metadados públicos do Spotify. Verifique se o link está disponível.";
+
+        var text = message.ToLowerInvariant();
+        if (text.Contains("401") || text.Contains("403") || text.Contains("cookie") ||
+            text.Contains("login") || text.Contains("sign in") || text.Contains("private") ||
+            text.Contains("members only") || text.Contains("authentication"))
+            return "Esta mídia exige autenticação ou não está disponível publicamente. O MONODROP só acessa conteúdo sem login.";
+
+        return "Não foi possível identificar esta mídia. Verifique o link, a conexão e se o conteúdo está disponível publicamente.";
+    }
+
+    private void ShowToast(string message, string icon)
+    {
+        _toastTimer?.Stop();
+        var version = ++_toastVersion;
+        ToastText.Text = message;
+        ToastIcon.Kind = icon;
+        ToastPanel.BeginAnimation(OpacityProperty, null);
+        ToastPanel.Opacity = 1;
+        ToastPanel.Visibility = Visibility.Visible;
+        if (SystemParameters.ClientAreaAnimation)
+            ToastPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+        _toastTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1700) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer?.Stop();
+            if (version != _toastVersion || !IsLoaded) return;
+            if (!SystemParameters.ClientAreaAnimation) { ToastPanel.Visibility = Visibility.Collapsed; return; }
+            var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(360));
+            fade.Completed += (_, _) =>
+            {
+                if (version == _toastVersion) ToastPanel.Visibility = Visibility.Collapsed;
+            };
+            ToastPanel.BeginAnimation(OpacityProperty, fade);
+        };
+        _toastTimer.Start();
+    }
+
+    private void AnimateBackgroundChanged(object sender, RoutedEventArgs e)
+    {
+        if (BackgroundWave is null) return;
+        var enabled = AnimateBackgroundBox.IsChecked == true;
+        BackgroundWave.IsAnimated = enabled;
+        BackgroundWave.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        SaveSettings();
+    }
+
+    private static void Slide(FrameworkElement element, double target, bool animate = true)
+    {
+        if (element.RenderTransform is not TranslateTransform transform) return;
+        if (!animate || !element.IsLoaded || !SystemParameters.ClientAreaAnimation)
+        {
+            transform.BeginAnimation(TranslateTransform.XProperty, null);
+            transform.X = target;
+            return;
+        }
+        transform.BeginAnimation(TranslateTransform.XProperty,
+            new DoubleAnimation(target, TimeSpan.FromMilliseconds(210))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    private static void Enter(UIElement element)
+    {
+        if (!SystemParameters.ClientAreaAnimation) { element.Opacity = 1; return; }
+        element.RenderTransform = new TranslateTransform();
+        ((TranslateTransform)element.RenderTransform).BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(240))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        element.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(.82, 1, TimeSpan.FromMilliseconds(240))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    private static void SlideY(FrameworkElement element, double target)
+    {
+        if (element.RenderTransform is not TranslateTransform transform) return;
+        if (!element.IsLoaded || !SystemParameters.ClientAreaAnimation)
+        {
+            transform.BeginAnimation(TranslateTransform.YProperty, null);
+            transform.Y = target;
+            return;
+        }
+        transform.BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(target, TimeSpan.FromMilliseconds(230))
+            { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    private void WindowSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (SidebarColumn is not null && ContentRoot is not null) UpdateResponsive();
+    }
+
+    private void MainScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (TitleBar is not null)
+            TitleBar.Background = e.VerticalOffset > 2 ? (Brush)FindResource("SidebarBrush") : Brushes.Transparent;
+    }
+
+    private void SidebarToggleClicked(object sender, RoutedEventArgs e)
+    {
+        _sidebarManuallyCollapsed = !_sidebarManuallyCollapsed;
+        UpdateResponsive();
+    }
+
+    private void UpdateResponsive()
+    {
+        var compact = ActualWidth < 1200 || _sidebarManuallyCollapsed;
+        if (compact != _sidebarCollapsed)
+        {
+            _sidebarCollapsed = compact;
+            SidebarColumn.Width = new GridLength(compact ? 68 : 256);
+            foreach (var text in new[] { BrandTitle, NavSectionLabel, HomeNavText, QueueNavText, HistoryNavText, SettingsNavText })
+                text.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            BrandLogo.Width = compact ? 30 : 34;
+            BrandLogo.Height = compact ? 36 : 40;
+            SidebarToggleIcon.Kind = compact ? "PanelLeftOpen" : "PanelLeftClose";
+            foreach (var button in new[] { HomeNav, QueueNav, HistoryNav, SettingsNav })
+            {
+                button.Margin = compact ? new Thickness(8, 2, 8, 2) : new Thickness(12, 2, 12, 2);
+                button.Padding = compact ? new Thickness(12, 10, 5, 10) : new Thickness(15, 11, 15, 11);
+            }
+        }
+        ContentRoot.Margin = ActualWidth < 900
+            ? new Thickness(62, 18, 18, 18)
+            : new Thickness(64, 32, 32, 32);
+        var stackSettings = ActualWidth < 1000;
+        SettingsColumn.Width = new GridLength(stackSettings ? 0 : 290);
+        SettingsGap.Width = new GridLength(stackSettings ? 0 : 20);
+        Grid.SetRow(ResultSettings, stackSettings ? 1 : 0);
+        Grid.SetColumn(ResultSettings, stackSettings ? 0 : 4);
+        Grid.SetColumnSpan(ResultSettings, stackSettings ? 5 : 1);
+        ResultSettings.Margin = stackSettings ? new Thickness(0, 16, 0, 0) : new Thickness(0);
+        CoverColumn.Width = new GridLength(ActualWidth < 900 ? 116 : 192);
+        CoverGap.Width = new GridLength(ActualWidth < 900 ? 14 : 20);
+        PreviewCover.Width = PreviewCover.Height = ActualWidth < 900 ? 116 : 192;
+        if (ContentRoot.ActualWidth > 0) TrackGrid.Width = Math.Max(300, ContentRoot.ActualWidth - 48);
+    }
+
     private void MinimizeClicked(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void MaximizeClicked(object sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void CloseClicked(object sender, RoutedEventArgs e) => Close();
@@ -393,40 +940,28 @@ public partial class MainWindow : Window
         else if (e.LeftButton == MouseButtonState.Pressed) DragMove();
     }
 
-    protected override void OnClosing(CancelEventArgs e)
+    protected override async void OnClosing(CancelEventArgs e)
     {
-        _cancel?.Cancel();
-        _settings.OutputDirectory = OutputBox.Text.Trim();
-        _settings.NameStyle = NameBox.SelectedItem?.ToString() ?? "Título";
-        _settings.AudioOnly = _audioOnly;
-        if (_audioOnly)
+        if (!_shutdownReady && (_downloads.IsRunning || _analysisTask is { IsCompleted: false }))
         {
-            _settings.AudioFormat = FormatBox.SelectedItem?.ToString() ?? _settings.AudioFormat;
-            _settings.AudioQuality = QualityBox.SelectedItem?.ToString() ?? _settings.AudioQuality;
+            e.Cancel = true;
+            _analysisCancel?.Cancel();
+            _imageCancel?.Cancel();
+            await _downloads.StopAsync();
+            if (_analysisTask is { } task)
+                try { await task; } catch (Exception) { }
+            _shutdownReady = true;
+            Close();
+            return;
         }
-        else
-        {
-            _settings.VideoFormat = FormatBox.SelectedItem?.ToString() ?? _settings.VideoFormat;
-            _settings.VideoQuality = QualityBox.SelectedItem?.ToString() ?? _settings.VideoQuality;
-        }
-        _settings.CoverArt = CoverBox.IsChecked == true;
-        _settings.Playlist = _mode == "playlist";
-        _settings.Save();
+        _debounce?.Stop();
+        _toastTimer?.Stop();
+        _toastVersion++;
+        _imageCancel?.Cancel();
+        _imageCancel?.Dispose();
+        _downloads.Dispose();
+        _thumbnails.Dispose();
+        SaveSettings();
         base.OnClosing(e);
     }
 }
-
-public sealed class DownloadItem : INotifyPropertyChanged
-{
-    public required string Url { get; init; }
-    public required string Title { get; init; }
-    public required string Detail { get; init; }
-    private string _state = "Na fila";
-    private double _progress;
-    public string State { get => _state; set { _state = value; Changed(); } }
-    public double Progress { get => _progress; set { _progress = value; Changed(); } }
-    public event PropertyChangedEventHandler? PropertyChanged;
-    private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-}
-
-public sealed record HistoryEntry(string Title, string Url, string Result);

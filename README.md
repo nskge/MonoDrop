@@ -1,42 +1,84 @@
-# MonoDrop
+﻿# MONODROP
 
-App desktop nativo para Windows que usa [yt-dlp](https://github.com/yt-dlp/yt-dlp) e [FFmpeg](https://ffmpeg.org/) para salvar vídeo ou áudio de links compatíveis.
+MONODROP is a native Windows desktop app for reviewing and downloading publicly accessible media supported by [yt-dlp](https://github.com/yt-dlp/yt-dlp). It uses WPF and .NET 10.
 
-## Recursos
+The interface is English by default. Portuguese (Brazil) is available in **Settings → Language**.
 
-- Um ou vários links, em sequência
-- Prévia de título, origem, duração e miniatura quando o yt-dlp fornece esses dados
-- Modos para link único, playlist e vários links
-- Vídeo original, MP4, MKV ou WEBM, com limite de resolução
-- Áudio MP3, M4A, OPUS, FLAC ou WAV, com opções de qualidade
-- Capa separada quando disponível, pasta de destino e padrão de nome
-- Fila visual, histórico da sessão, registro de atividade e cancelamento
-- Interface em preto e branco baseada na referência visual do projeto e logo fornecida pelo autor
-- Preferências salvas localmente em `%LOCALAPPDATA%\MonoDrop\settings.json`
+## Features
 
-## Uso
+- Analyze a media link or playlist before starting a download.
+- Review playlist tracks and choose which ones to download.
+- Choose audio or video, available format and quality, and an output folder.
+- Track progress, cancel or retry jobs, and remove completed files from the queue.
+- Save local preferences between sessions.
+- Use a session-only activity history.
 
-1. Instale `yt-dlp.exe`, `ffmpeg.exe` e `ffprobe.exe` no `PATH` ou coloque-os na mesma pasta do MonoDrop. O app também procura `yt-dlp.exe` na Área de Trabalho.
-2. Abra `MonoDrop.exe`, cole um link por linha, escolha as opções e clique em **Iniciar download**.
-3. Use **Abrir pasta de saída** para ver os arquivos.
+## Supported content
 
-O app usa o yt-dlp sem configuração externa (`--ignore-config`). Sites e formatos disponíveis dependem do suporte atual do yt-dlp e da mídia. Links do Spotify para músicas, álbuns e playlists musicais não disponibilizam os arquivos de áudio via yt-dlp. Alguns serviços exigem autenticação ou bloqueiam downloads. Baixe apenas conteúdo para o qual você tem permissão.
+The app works with public links that the installed yt-dlp extractor can analyze. Availability depends on the source, the individual link, and the installed yt-dlp version. Private, gated, or sign-in-only content is not supported. MONODROP does not read browser profiles or cookie files.
 
-## Desenvolvimento
+Public Spotify track, album, and playlist links can be analyzed in the app. For each selected track, MONODROP searches YouTube for a matching recording and downloads its audio with yt-dlp. The audio does not come from Spotify, and automatic matching may choose a different version. Spotify's public playlist page may expose only part of a long playlist; the app marks a partial list when detected. Audio conversion uses FFmpeg when required. Selecting a higher bitrate or a lossless output cannot restore quality missing from the source. The **Original GIF** option only works when the source provides a GIF; MONODROP does not convert video to GIF.
 
-Requer o SDK .NET 10 no Windows:
+Use the app only with content you are authorized to access and save, and follow the rules that apply to you and the source service.
+
+## Requirements
+
+- Windows 10 or later, 64-bit.
+- .NET 10 SDK to build from source.
+- `yt-dlp.exe` for media analysis and downloads.
+- `ffmpeg.exe` and `ffprobe.exe` for audio conversion and video remuxing.
+
+For a source build, place the media tools next to the app or somewhere on `PATH`. The app also checks the current user's Desktop for `yt-dlp.exe`.
+
+## Build and run
 
 ```powershell
-dotnet build -c Release
-dotnet run
+dotnet restore MonoDrop.csproj
+dotnet build MonoDrop.csproj -c Release
+dotnet run --project MonoDrop.csproj -c Release
 ```
 
-Para gerar um executável Windows independente do runtime .NET (requer acesso ao NuGet para baixar o pacote de runtime):
+The checks are a small executable test harness:
 
 ```powershell
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+dotnet run --project checks/Checks.csproj -c Release
 ```
 
-O executável gerado fica em `bin\Release\net10.0-windows\win-x64\publish\`.
+The visual check opens the real WPF views with local fixtures and saves screenshots under `dist/screenshots`:
 
-O build padrão gera `bin\Release\net10.0-windows\MonoDrop.exe` e requer o .NET Desktop Runtime 10 instalado.
+```powershell
+dotnet run --project checks/visual/VisualCheck.csproj -c Release
+```
+
+These checks do not verify downloads against live services.
+
+## Build the Windows installer
+
+Run these steps on Windows with an internet connection:
+
+1. Install the .NET 10 SDK and Inno Setup 6.
+2. Download and verify the external runtime tools:
+
+   ```powershell
+   .\installer\prepare-runtime.ps1
+   ```
+
+3. Publish the app and create the installer:
+
+   ```powershell
+   .\installer\build-installer.ps1
+   ```
+
+The installer is written to `artifacts/installer/MONODROP-Setup-x64.exe`. The runtime downloads are hash-checked and staged under the ignored `artifacts` directory; they are not committed to Git. Self-contained publishing may need NuGet access. To build an installer that requires the .NET Desktop Runtime on the target machine, use `-FrameworkDependent`.
+
+## Privacy and security
+
+MONODROP has no telemetry and does not send download history to the project. Links and media requests go directly to the source services needed for analysis and downloads. Settings are stored under `%LOCALAPPDATA%\MonoDrop`; downloads go to the folder selected in the app. See [PRIVACY.md](PRIVACY.md) for the current data-handling notes and [DESIGN.md](DESIGN.md) for interface guidelines.
+
+The app validates public HTTP/HTTPS URLs, rejects local and private network destinations, and launches external tools with structured arguments rather than a shell command. These checks reduce risk but do not isolate the app from malicious remote services or a hostile local process.
+
+## Project status
+
+This repository is a work in progress. Live downloads, platform compatibility, and installer generation depend on external services and tools and must be checked on the target Windows system.
+
+The project is intended to use GPL-3.0-or-later. The full license text must be added before any public release. Until then, this private repository does not grant redistribution rights.
