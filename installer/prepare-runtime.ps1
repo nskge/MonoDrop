@@ -15,6 +15,12 @@ $ytDlpVersion = "2026.11.23"
 $ytDlpUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/$ytDlpVersion/yt-dlp.exe"
 $ytDlpSha256 = "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c"
 $ytDlpLicensesUrl = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytDlpVersion/THIRD_PARTY_LICENSES.txt"
+$ytDlpLicenseUrl = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$ytDlpVersion/LICENSE"
+$ytDlpLicenseSha256 = "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+$lgplLicenseUrl = "https://www.gnu.org/licenses/lgpl-3.0.txt"
+$lgplLicenseSha256 = "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+$gplLicenseUrl = "https://www.gnu.org/licenses/gpl-3.0.txt"
+$gplLicenseSha256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 
 $ffmpegBuildTag = "autobuild-2026-11-30-12-45"
 $ffmpegAsset = "ffmpeg-N-129410-g7deb6639f9-win64-lgpl-shared.zip"
@@ -25,6 +31,9 @@ $ffmpegChecksumsSha256 = "12562bc1a450a00acd788df0968a0c7178925c2c55f96148fef061
 New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
 $ytDlpPath = Join-Path $cacheRoot "yt-dlp.exe"
 $licensePath = Join-Path $cacheRoot "yt-dlp-THIRD_PARTY_LICENSES.txt"
+$ytDlpLicensePath = Join-Path $cacheRoot "yt-dlp-LICENSE.txt"
+$lgplLicensePath = Join-Path $cacheRoot "LGPL-3.0.txt"
+$gplLicensePath = Join-Path $cacheRoot "GPL-3.0.txt"
 $checksumsPath = Join-Path $cacheRoot "ffmpeg-checksums.sha256"
 $ffmpegZip = Join-Path $cacheRoot $ffmpegAsset
 
@@ -35,6 +44,18 @@ if ((Get-FileHash -LiteralPath $ytDlpPath -Algorithm SHA256).Hash.ToLowerInvaria
     throw "yt-dlp SHA-256 verification failed; the executable was rejected."
 }
 Invoke-WebRequest -Uri $ytDlpLicensesUrl -OutFile $licensePath -UseBasicParsing
+foreach ($license in @(
+    @{ Url = $ytDlpLicenseUrl; Path = $ytDlpLicensePath; Hash = $ytDlpLicenseSha256 },
+    @{ Url = $lgplLicenseUrl; Path = $lgplLicensePath; Hash = $lgplLicenseSha256 },
+    @{ Url = $gplLicenseUrl; Path = $gplLicensePath; Hash = $gplLicenseSha256 }
+)) {
+    if (-not (Test-Path -LiteralPath $license.Path) -or (Get-FileHash -LiteralPath $license.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $license.Hash) {
+        Invoke-WebRequest -Uri $license.Url -OutFile $license.Path -UseBasicParsing
+    }
+    if ((Get-FileHash -LiteralPath $license.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $license.Hash) {
+        throw "Third-party license hash verification failed: $($license.Path)"
+    }
+}
 
 Invoke-WebRequest -Uri $ffmpegChecksumsUrl -OutFile $checksumsPath -UseBasicParsing
 if ((Get-FileHash -LiteralPath $checksumsPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ffmpegChecksumsSha256) {
@@ -58,6 +79,9 @@ New-Item -ItemType Directory -Path $toolRoot -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $toolRoot "licenses") -Force | Out-Null
 Copy-Item -LiteralPath $ytDlpPath -Destination (Join-Path $toolRoot "yt-dlp.exe") -Force
 Copy-Item -LiteralPath $licensePath -Destination (Join-Path $toolRoot "licenses\yt-dlp-THIRD_PARTY_LICENSES.txt") -Force
+Copy-Item -LiteralPath $ytDlpLicensePath -Destination (Join-Path $toolRoot "licenses\yt-dlp-LICENSE.txt") -Force
+Copy-Item -LiteralPath $lgplLicensePath -Destination (Join-Path $toolRoot "licenses\LGPL-3.0.txt") -Force
+Copy-Item -LiteralPath $gplLicensePath -Destination (Join-Path $toolRoot "licenses\GPL-3.0.txt") -Force
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -92,7 +116,7 @@ finally { $archive.Dispose() }
 $previousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
-    $licenseOutput = & (Join-Path $toolRoot "ffmpeg.exe") -L 2>&1 | Out-String
+    $licenseOutput = (& (Join-Path $toolRoot "ffmpeg.exe") -L 2>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
     $licenseExitCode = $LASTEXITCODE
 }
 finally { $ErrorActionPreference = $previousErrorActionPreference }
@@ -107,6 +131,7 @@ yt-dlp $ytDlpVersion
 Source/release: https://github.com/yt-dlp/yt-dlp/releases/tag/$ytDlpVersion
 SHA-256: $ytDlpSha256
 Third-party license notice: licenses/yt-dlp-THIRD_PARTY_LICENSES.txt
+yt-dlp license: licenses/yt-dlp-LICENSE.txt
 
 FFmpeg LGPL shared build, release tag $ffmpegBuildTag
 Source/build project: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/$ffmpegBuildTag
@@ -114,6 +139,7 @@ FFmpeg source revision: N-129410-g7deb6639f9
 Artifact: $ffmpegAsset
 SHA-256: $ffmpegSha256
 The exact license identification printed by the bundled ffmpeg.exe is in licenses/ffmpeg-license-output.txt.
+The LGPL v3 and GPL v3 license texts are in licenses/LGPL-3.0.txt and licenses/GPL-3.0.txt.
 The build's source and dependency references are published by FFmpeg-Builds in the pinned release.
 "@, [Text.UTF8Encoding]::new($false))
 

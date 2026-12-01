@@ -28,7 +28,7 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
 if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Recurse -Force }
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 if ($FrameworkDependent) {
-    dotnet restore $project -p:NuGetAudit=false --ignore-failed-sources
+    dotnet restore $project --ignore-failed-sources
     if ($LASTEXITCODE -ne 0) { throw ".NET restore failed (exit code $LASTEXITCODE)." }
     dotnet publish $project -c Release --no-restore -o $payload
 } else {
@@ -42,6 +42,12 @@ $runtimeLicenses = Join-Path $runtimeTools "licenses"
 if (Test-Path -LiteralPath $runtimeLicenses -PathType Container) {
     Copy-Item -LiteralPath $runtimeLicenses -Destination $payload -Recurse -Force
 }
+$payloadLicenses = Join-Path $payload "licenses"
+New-Item -ItemType Directory -Path $payloadLicenses -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoRoot "Assets\Fonts\inter-OFL.txt") -Destination (Join-Path $payloadLicenses "Inter-OFL.txt") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "Assets\Fonts\jetbrainsmono-OFL.txt") -Destination (Join-Path $payloadLicenses "JetBrainsMono-OFL.txt") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "Assets\Icons\LICENSE-lucide.txt") -Destination (Join-Path $payloadLicenses "Lucide-LICENSE.txt") -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $payload "LICENSE.txt") -Force
 
 $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if (-not $compiler) {

@@ -1,71 +1,53 @@
 <p align="center">
-  <img src="Assets/monodrop-logo.jpg" alt="Logo do MONODROP" width="108">
+  <img src="Assets/monodrop-logo.jpg" alt="MONODROP logo" width="108">
 </p>
 
 <h1 align="center">MONODROP</h1>
 
-<p align="center">Encontre, confira e salve mídia pública em poucos passos.</p>
+<p align="center">Review a link. Choose what to save. Keep everything in one place.</p>
 
 <p align="center">
-  <a href="https://github.com/nskge/MonoDrop/releases">Baixar para Windows</a> ·
-  <a href="#linux-e-macos--cli">Linux e macOS</a> ·
-  <a href="docs/BUILDING.md">Compilar do código-fonte</a>
+  <a href="https://github.com/nskge/MonoDrop/releases/latest">Download for Windows</a> |
+  <a href="#getting-started">Getting started</a> |
+  <a href="docs/BUILDING.md">Build from source</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/monodrop-home.png" alt="Tela inicial do MONODROP no Windows" width="960">
+  <img src="docs/images/monodrop-home.png" alt="MONODROP desktop app on Windows" width="960">
 </p>
 
-## Instalação
+## What it does
 
-### Windows · aplicativo com interface
+- Preview a public media link before starting a download.
+- Browse a playlist and select the tracks you want.
+- Choose audio or video, output format, quality, and destination folder.
+- Follow progress, cancel a job, or retry it from the download queue.
+- Use the interface in English or Brazilian Portuguese.
 
-1. Abra a página de [Releases](https://github.com/nskge/MonoDrop/releases) e baixe **`MONODROP-Windows-x64.zip`**.
-2. Clique com o botão direito no ZIP e escolha **Extrair tudo**.
-3. Abra a pasta extraída e execute **`MonoDrop.exe`**.
+## Getting started
 
-O pacote é portátil: não exige o SDK .NET e já inclui as ferramentas necessárias. Mantenha os arquivos da pasta juntos. O aplicativo ainda não é assinado digitalmente, então o Windows pode mostrar um aviso antes da primeira execução.
+**Windows 10 or later · 64-bit**
 
-### Linux e macOS · CLI
+1. Download **`MONODROP-Windows-x64.zip`** from the [Releases page](https://github.com/nskge/MonoDrop/releases/latest).
+2. Right-click the ZIP and select **Extract All**.
+3. Open the extracted folder and run **`MonoDrop.exe`**.
 
-A versão de terminal oferece `info` e `download`. Instale **yt-dlp** e **FFmpeg** no `PATH` antes de usá-la. No macOS com Homebrew:
+The package is portable. It includes .NET, yt-dlp, and FFmpeg, so there is no separate runtime or media-tool setup. Keep the extracted files together. The app is not code-signed yet, so Windows may show a warning on first launch.
 
-```bash
-brew install yt-dlp ffmpeg
-```
+## How to use it
 
-No Linux, use os pacotes da sua distribuição ou siga as páginas oficiais de [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Installation) e [FFmpeg](https://ffmpeg.org/download.html). Depois, baixe o pacote correspondente em [Releases](https://github.com/nskge/MonoDrop/releases), extraia e execute:
+1. Paste a public media link and select **Analyze**.
+2. Review the result. For a playlist, select the tracks you want.
+3. Choose the format and output folder, then start the download.
 
-```bash
-tar -xzf MONODROP-linux-x64.tar.gz  # troque pelo arquivo do seu sistema
-chmod +x monodrop
-./monodrop info "https://open.spotify.com/track/..."
-./monodrop download "https://example.com/video" --out "$HOME/Downloads"
-```
+MONODROP uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) for supported public media. For public Spotify track, album, and playlist links, it reads the public metadata and searches YouTube for matching audio. **It does not extract audio from Spotify.** Automatic matching can pick a different recording, and long playlists may be shown only in part.
 
-Pacotes da CLI: **Linux x64**, **macOS Apple Silicon** e **macOS Intel**. Os binários incluem o runtime .NET; yt-dlp e FFmpeg são instalados separadamente. A interface gráfica atual usa WPF e funciona no Windows.
+Private or sign-in-only content is not supported. Only save media you are allowed to access and download. Converting a low-quality source to a higher bitrate or lossless format cannot restore missing detail.
 
-## Como usar
+## Build and privacy
 
-- **Analise** um link de mídia, playlist ou álbum antes de baixar.
-- **Escolha** áudio ou vídeo, formato, qualidade e pasta de saída.
-- **Acompanhe** a fila, cancele ou tente novamente quando precisar.
-- Em playlists, **selecione as faixas** que quer salvar.
+The desktop app is built with WPF and .NET 10. See [building instructions](docs/BUILDING.md) for source builds, tests, and the optional Windows installer. MONODROP has no telemetry; settings stay on your device, and the activity history lasts only for the current session. See [privacy notes](PRIVACY.md) for details.
 
-Na CLI, veja todos os comandos com `./monodrop --help`. Para salvar só áudio, use `--audio` ou `--format mp3`:
+## License
 
-```bash
-./monodrop download "https://example.com/video" --audio --format mp3
-```
-
-## Fontes e limites
-
-O MONODROP usa [yt-dlp](https://github.com/yt-dlp/yt-dlp) para mídias públicas compatíveis. Links públicos de faixas, álbuns e playlists do Spotify são identificados pelos metadados da página pública; o áudio é buscado no YouTube. **Ele não é extraído do Spotify**, e a busca automática pode encontrar outra versão da música. Playlists extensas podem aparecer parcialmente.
-
-Conteúdo privado ou que exige login não é suportado. Use o aplicativo apenas para mídia que você tem autorização para acessar e salvar. Converter um arquivo para bitrate maior ou FLAC não melhora a qualidade da gravação original.
-
-## Privacidade e projeto
-
-O app não tem telemetria. Preferências ficam no dispositivo; histórico da interface dura apenas a sessão. Leia as [notas de privacidade](PRIVACY.md) e as [instruções de compilação](docs/BUILDING.md).
-
-Este projeto ainda está em desenvolvimento. O texto completo da licença planejada precisa ser adicionado antes de uma distribuição pública; por enquanto, o repositório e seus pacotes permanecem privados.
+MONODROP is licensed under [GPL-3.0-or-later](LICENSE). Bundled tools, fonts, and icons retain their own licenses; their notices are included in the Windows download.

@@ -7,8 +7,7 @@ public static class ToolLocator
     public static string? Find(string executable)
     {
         var appDirectory = AppContext.BaseDirectory;
-        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        var candidates = new[] { appDirectory, desktop }
+        var candidates = new[] { appDirectory }
             .Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator));
         foreach (var directory in candidates)
         {

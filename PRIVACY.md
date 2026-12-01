@@ -16,6 +16,4 @@ The app has no telemetry and does not send download history to the maintainer. R
 
 To remove local preferences, close the app and delete `settings.json`. Remove downloaded files from the selected output folder.
 
-## Before distribution
-
-Add a project contact, select a project license, and review these notes against the release build. Do not commit personal settings, logs, downloads, or private test data. Keep third-party license notices with any bundled tools.
+For questions or corrections, [open an issue](https://github.com/nskge/MonoDrop/issues).
