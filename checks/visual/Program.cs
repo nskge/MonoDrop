@@ -143,9 +143,36 @@ internal static class Program
         Capture(window, "21-2560x1440", 2560, 1440);
         Invoke(window, "SidebarToggleClicked", window, new RoutedEventArgs());
         Capture(window, "14-sidebar-recolhida", 1440, 850);
+        var singleVideo = MediaAnalysis.Parse("""{"title":"Live mix","duration":1800,"webpage_url":"https://www.youtube.com/watch?v=visualmix"}""",
+            "https://www.youtube.com/watch?v=visualmix");
+        Invoke(window, "ApplyAnalysis", singleVideo);
+        if (((Button)window.FindName("IdentifySetButton")).Visibility != Visibility.Visible ||
+            ((Border)window.FindName("PlaylistPanel")).Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Set identification action should appear only for a single media item.");
+        SetSessionStore.DirectoryPathOverride = Path.GetFullPath("dist/visual-set-sessions");
+        var setUrl = "https://www.youtube.com/watch?v=visualset";
+        SetSessionStore.Save(new SetSession { Url = setUrl, Title = "Set de verificação visual", Duration = 2400, Tracks =
+        [
+            new SetTrack { Start = 0, End = 180, Artist = "Artista A", Title = "Primeira música", Sources = ["Chapters", "Description"] },
+            new SetTrack { Start = 200, End = 300, Artist = "Artista B", Title = "Segunda música", Sources = ["AudD audio"], AudioHits = 2 },
+            new SetTrack { Start = 600, Artist = "Artista C", Title = "Terceira música", Sources = ["Comments"], Evidence = "10:00 Artista C - Terceira música" }
+        ] });
+        var setWindow = new SetWindow(setUrl, "Set de verificação visual", new ProcessRunner("yt-dlp.exe"))
+        { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false };
+        setWindow.Show();
+        if (((ListBox)setWindow.FindName("TracksList")).Items.Count != 3 ||
+            ((StackPanel)setWindow.FindName("Timeline")).Children.Count < 3)
+            throw new InvalidOperationException("Set review window did not render tracks and gaps.");
+        CaptureWindow(setWindow, "24-set-review", 1050, 780);
+        CaptureWindow(setWindow, "25-set-review-compact", 730, 560);
+        ((ScrollViewer)setWindow.Content).ScrollToEnd();
+        setWindow.UpdateLayout();
+        CaptureWindow(setWindow, "26-set-review-compact-bottom", 730, 560);
+        setWindow.Close();
+        SetSessionStore.DirectoryPathOverride = null;
         window.Close();
         if (File.Exists(AppSettings.SettingsPathOverride)) File.Delete(AppSettings.SettingsPathOverride);
-        Console.WriteLine("23 screenshots WPF válidas geradas em dist/screenshots (estados com 'fixture' são sintéticos).");
+        Console.WriteLine("WPF screenshots generated in dist/screenshots (fixture states are synthetic).");
     }
 
     private static void Invoke(MainWindow window, string method, params object[] args) =>
@@ -182,6 +209,19 @@ internal static class Program
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth),
             (int)Math.Ceiling(element.ActualHeight), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(element);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(Path.Combine("dist/screenshots", name + ".png"));
+        encoder.Save(stream);
+    }
+
+    private static void CaptureWindow(Window window, string name, int width, int height)
+    {
+        window.Width = width;
+        window.Height = height;
+        window.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(window);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var stream = File.Create(Path.Combine("dist/screenshots", name + ".png"));

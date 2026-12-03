@@ -181,6 +181,7 @@
                     <TextBlock x:Name="PreviewSubtitle" Text="Paste a link to get started" FontSize="13" Foreground="{StaticResource SecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,6,0,10"/>
                     <TextBlock x:Name="PreviewMeta" Text="Metadata and available formats will appear here" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
                     <Button x:Name="OpenSourceButton" Click="OpenSourceClicked" IsEnabled="False" Style="{StaticResource OutlineButton}" HorizontalAlignment="Left" Margin="0,11,0,0" MinHeight="30" Padding="9,5" ToolTip="Open the source in your browser"><StackPanel Orientation="Horizontal"><local:Icon Kind="ExternalLink" Width="14" Height="14" Margin="0,0,7,0"/><TextBlock Text="Open source" FontSize="10"/></StackPanel></Button>
+                    <Button x:Name="IdentifySetButton" Click="IdentifySetClicked" Style="{StaticResource OutlineButton}" HorizontalAlignment="Left" Margin="0,8,0,0" MinHeight="30" Padding="9,5" Visibility="Collapsed" ToolTip="Find songs inside this video or set"><StackPanel Orientation="Horizontal"><local:Icon Kind="ListMusic" Width="14" Height="14" Margin="0,0,7,0"/><TextBlock Text="Identify set tracks" FontSize="10"/></StackPanel></Button>
                   </StackPanel>
                   <Border Grid.Column="3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1,0,0,0" Margin="9,0,0,0"/>
                   <StackPanel x:Name="ResultSettings" Grid.Column="4">

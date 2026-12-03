@@ -20,6 +20,7 @@
 
 - Preview a public media link before starting a download.
 - Browse a playlist and select the tracks you want.
+- Identify songs inside a long video or DJ set from chapters, descriptions, comments, or optional audio recognition.
 - Choose audio, video, or GIF output, quality, and destination folder.
 - Follow progress, cancel a job, or retry it from the download queue.
 - Use the interface in English or Brazilian Portuguese.
@@ -53,6 +54,12 @@ If the hashes match and you trust the source, choose **More info → Run anyway*
 3. Choose the format and output folder, then start the download.
 
 In video mode, choose **GIF** to turn a video (including a source presented as a GIF but delivered as video) into an animated `.gif` file. GIF has no audio and may be much larger than the source video.
+
+### Identify tracks in a set
+
+Analyze a public video or audio link, then choose **Identify set tracks**. MONODROP reads chapter markers and timestamped tracklists in the description. If neither contains tracks, it checks public comments. You can also check comments again, review or add tracks, jump to a timestamp, see unmapped intervals, and export or copy the tracklist. Progress is saved locally so you can reopen the same link later.
+
+Audio recognition is optional. It uses [AudD's long-file API](https://docs.audd.io/enterprise/) and requires **your own AudD token**. The app shows an upper bound on billable audio chunks and asks before sending the public link. It never saves the token. A full scan samples roughly once a minute, less often on sets longer than three hours to stay within a 180-chunk limit; **Rescan largest gap** checks one more chunk. Audio scans support sets up to 12 hours. AudD may charge for usage. Results may be incomplete or wrong, especially in transitions or heavily altered music. Confidence labels are estimates, and the AudD score is not shown as a percentage of accuracy. Unknown time ranges remain visible for manual review.
 
 MONODROP uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) for supported public media. For public Spotify track, album, and playlist links, it reads the public metadata and searches YouTube for matching audio. **It does not extract audio from Spotify.** Automatic matching can pick a different recording, and long playlists may be shown only in part.
 

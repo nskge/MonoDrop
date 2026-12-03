@@ -223,4 +223,64 @@ using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
     Check(stopwatch.Elapsed < TimeSpan.FromSeconds(6), "Processo filho não encerrou prontamente.");
 }
 
-Console.WriteLine("Checks OK: validação, argumentos, playlists, seleção, persistência, exclusão segura e cancelamento");
+var setJson = """
+{
+  "title":"Long live set", "duration":6000,
+  "description":"00:00 Artist A - First Song\n90:00 Artist C - Third Song",
+  "chapters":[{"start_time":0,"end_time":180,"title":"Artist A - First Song"},
+              {"start_time":180,"end_time":360,"title":"Artist B - Second Song"}],
+  "comments":[{"text":"03:00 Artist B - Second Song\n05:00 Artist D - Fourth Song"}]
+}
+""";
+var set = SetTrackParser.Parse(setJson, "https://www.youtube.com/watch?v=set123");
+Check(set.Tracks.Count == 4, "Set tracklists from chapters, description, and comments were not merged.");
+Check(set.Tracks[0].Sources.Contains("Chapters") && set.Tracks[0].Sources.Contains("Description"), "Set source labels missing.");
+Check(set.Tracks.Any(x => x.Start == 5400 && x.Title == "Third Song"), "90-minute timestamp was not parsed.");
+Check(set.Tracks.Any(x => x.Start == 300 && x.Sources.Contains("Comments")), "Community tracklist was not parsed.");
+Check(set.CoverageSeconds() > 300 && set.CoverageSeconds() < 500, "Coverage should use known spans, not the whole set.");
+Check(SetTrackParser.TryParseTime("1:30:00", out var parsedTime) && parsedTime == 5400, "Hour timestamp parse failed.");
+Check(!SetTrackParser.TryParseTime("2:99", out _), "Invalid timestamp accepted.");
+var ordinaryVideo = SetTrackParser.Parse("""{"title":"Me at the zoo","duration":19,"description":"00:00 Intro\n00:05 The cool thing\n00:17 End","chapters":[{"start_time":0,"end_time":5,"title":"Intro"},{"start_time":5,"end_time":17,"title":"The cool thing"},{"start_time":17,"end_time":19,"title":"End"}]}""", "https://www.youtube.com/watch?v=jNQXAC9IVRw");
+Check(ordinaryVideo.Tracks.Count == 0, "Ordinary video chapters were falsely identified as songs.");
+var trailingTime = SetTrackParser.Parse("""{"title":"Club set","duration":300,"description":"Artist Z - Closing Song [04:00]"}""", "https://example.org/set");
+Check(trailingTime.Tracks.Count == 1 && trailingTime.Tracks[0].Start == 240, "Tracklist with a trailing timestamp was not parsed.");
+var audioJson = System.Text.Encoding.UTF8.GetBytes("""
+{"status":"success","result":[{"offset":"00:48","songs":[{"title":"Second Song","artist":"Artist B","score":81}]},{"offset":"01:48","songs":[{"title":"Second Song","artist":"Artist B","score":82}]}]}
+""");
+var audioMatches = SetAudioRecognition.Parse(audioJson, 6000);
+Check(audioMatches.Count == 2 && audioMatches[0].Sources.Contains("AudD audio"), "AudD response parsing failed.");
+Check(SetAudioRecognition.Parse(System.Text.Encoding.UTF8.GetBytes("""{"status":"success","result":null}"""), 6000).Count == 0,
+    "No audio match should produce an empty list.");
+Check(SetAudioRecognition.EstimateRequests(3600) == 60, "Audio use estimate is incorrect.");
+var fullScanFields = SetAudioRecognition.RequestFields("https://example.org/set", "secret", 14400, null);
+Check(fullScanFields["limit"] == "180" && int.Parse(fullScanFields["skip"]) >= 6 && fullScanFields["url"] == "https://example.org/set",
+    "Long-set audio request did not cap usage or send the public URL.");
+var gapFields = SetAudioRecognition.RequestFields("https://example.org/set", "secret", 14400, 1800);
+Check(gapFields["limit"] == "1" && gapFields["skip_first_seconds"] == "1800" && gapFields["skip"] == "0",
+    "Gap rescan should analyze only one chunk at the requested timestamp.");
+Localization.SetLanguage(Localization.BrazilianPortuguese);
+Check(Localization.Translate("Identify set tracks") == "Identificar faixas do set" && Localization.Translate("AudD audio") == "Áudio AudD",
+    "Set UI translation failed.");
+Localization.SetLanguage(Localization.English);
+var setStoreRoot = Path.Combine(Path.GetTempPath(), "monodrop-set-check-" + Guid.NewGuid().ToString("N"));
+try
+{
+    SetSessionStore.DirectoryPathOverride = setStoreRoot;
+    SetSessionStore.Save(set);
+    var reloaded = SetSessionStore.Load(set.Url);
+    Check(reloaded?.Tracks.Count == set.Tracks.Count && reloaded.Tracks[0].Sources.Contains("Chapters"), "Set session could not be resumed.");
+}
+finally
+{
+    SetSessionStore.DirectoryPathOverride = null;
+    if (Directory.Exists(setStoreRoot)) Directory.Delete(setStoreRoot, recursive: true);
+}
+if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SET_URL") is { Length: > 0 } liveUrl && ToolLocator.Find("yt-dlp.exe") is { } ytDlp)
+{
+    using var liveCancel = new CancellationTokenSource(TimeSpan.FromSeconds(85));
+    var liveSet = await new SetAnalyzer(new ProcessRunner(ytDlp)).AnalyzeAsync(liveUrl, false, liveCancel.Token);
+    Check(liveSet.Title.Length > 0 && liveSet.Duration > 0, "Live set metadata extraction failed.");
+    Console.WriteLine($"Live metadata OK: {liveSet.Title}; {liveSet.Duration:0}s; {liveSet.Tracks.Count} detected tracks");
+}
+
+Console.WriteLine("Checks OK: downloads, playlists, set tracklists, audio response, translations, persistence, and cancellation");

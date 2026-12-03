@@ -339,6 +339,7 @@ public partial class MainWindow : Window
                            (analysis.OriginalQuality is { } quality ? $"  ·  {quality}" : "");
         PreviewImage.Source = null;
         OpenSourceButton.IsEnabled = true;
+        IdentifySetButton.Visibility = analysis.IsCollection || SafeUrl.IsSpotifyMusic(SafeUrl.Parse(analysis.SourceUrl)) ? Visibility.Collapsed : Visibility.Visible;
         if (analysis.IsCollection)
         {
             PlaylistPanel.Visibility = Visibility.Visible;
@@ -542,6 +543,12 @@ public partial class MainWindow : Window
             Process.Start(new ProcessStartInfo { FileName = url.AbsoluteUri, UseShellExecute = true });
         }
         catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private void IdentifySetClicked(object sender, RoutedEventArgs e)
+    {
+        if (_analysis is null || _analysis.IsCollection) return;
+        new SetWindow(_analysis.CanonicalUrl, _analysis.Title, _runner) { Owner = this }.ShowDialog();
     }
 
     private DownloadOptions CurrentOptions(IReadOnlyList<string> urls, bool playlist)
