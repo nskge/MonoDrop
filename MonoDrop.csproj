@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MonoDrop</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <RootNamespace>MonoDrop</RootNamespace>
     <ApplicationIcon>Assets/monodrop.ico</ApplicationIcon>
   </PropertyGroup>

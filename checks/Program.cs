@@ -28,6 +28,19 @@ Check(videoArgs[^2] == "--" && videoArgs[^1] == video.Urls[0], "URL deve vir ap�
 Check(videoArgs.Contains("--no-plugin-dirs"), "Plugins locais deveriam estar desativados.");
 
 var audio = new DownloadOptions(["https://example.org/media"], true, "MP3", "192 kbps", @"C:\Downloads", "Título", true);
+using (var queue = new DownloadManager(new ProcessRunner("unused"), System.Windows.Threading.Dispatcher.CurrentDispatcher))
+{
+    try
+    {
+        queue.Enqueue([
+            new DownloadJob { Url = "https://example.org/valid", Title = "Valid", Options = audio },
+            new DownloadJob { Url = "file:///private", Title = "Invalid", Options = audio }
+        ]);
+        throw new Exception("Invalid batch was accepted.");
+    }
+    catch (ArgumentException) { }
+    Check(queue.Jobs.Count == 0, "An invalid batch must not leave earlier jobs queued.");
+}
 var audioArgs = audio.BuildArguments(audio.Urls[0]);
 Check(audioArgs.Contains("-x") && audioArgs.Contains("mp3") && audioArgs.Contains("192K"), "Conversão de áudio incorreta.");
 Check(audioArgs.Contains("--yes-playlist"), "Playlist deveria estar ativada.");
@@ -36,6 +49,14 @@ Check(!(audio with { Format = "FLAC", Quality = "Melhor" }).BuildArguments(audio
 var original = (audio with { Format = "Original" }).BuildArguments(audio.Urls[0]);
 Check(!audioArgs.Any(argument => argument.Contains("cookies", StringComparison.OrdinalIgnoreCase)), "O build público não deve encaminhar cookies.");
 Check(!original.Contains("-x") && !original.Contains("--audio-quality"), "Formato original não deve converter.");
+var setClip = audio with { Playlist = false, SegmentStart = 62, SegmentEnd = 153, SegmentTitle = "Artist/Track: Test" };
+var clipArgs = setClip.BuildArguments(setClip.Urls[0], singleItem: true, ffmpegDirectory: @"C:\media-tools");
+Check(clipArgs.Contains("--download-sections") && clipArgs.Contains("*00:01:02.000-00:02:33.000") &&
+    clipArgs.Contains("--no-playlist") && clipArgs[clipArgs.ToList().IndexOf("-o") + 1].StartsWith("ArtistTrack Test [set 62-153]") &&
+    clipArgs[clipArgs.ToList().IndexOf("--ffmpeg-location") + 1] == @"C:\media-tools",
+    "A fila deve pedir apenas o trecho validado e gerar um nome seguro.");
+try { (setClip with { SegmentEnd = 61 }).Validate(); throw new Exception("Recorte invertido aceito."); }
+catch (ArgumentException) { }
 
 var spotifyUrl = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
 Check(SpotifySource.TryIdentify(SafeUrl.Parse(spotifyUrl), out var spotifyKind, out var spotifyId) &&
@@ -229,52 +250,77 @@ var setJson = """
   "description":"00:00 Artist A - First Song\n90:00 Artist C - Third Song",
   "chapters":[{"start_time":0,"end_time":180,"title":"Artist A - First Song"},
               {"start_time":180,"end_time":360,"title":"Artist B - Second Song"}],
-  "comments":[{"text":"03:00 Artist B - Second Song\n05:00 Artist D - Fourth Song"}]
+  "comments":[{"text":"Tracklist:\n03:00 Artist B - Second Song\n05:00 Artist D - Fourth Song\n07:00 Artist E - Fifth Song"}]
 }
 """;
 var set = SetTrackParser.Parse(setJson, "https://www.youtube.com/watch?v=set123");
-Check(set.Tracks.Count == 4, "Set tracklists from chapters, description, and comments were not merged.");
+Check(MediaAnalysis.Parse(setJson, "https://www.youtube.com/watch?v=set123").SetMetadata?.Tracks.Count == 5,
+    "Initial media analysis should retain set chapters and description for immediate reuse.");
+Check(set.Tracks.Count == 5, "Set tracklists from chapters, description, and comments were not merged.");
 Check(set.Tracks[0].Sources.Contains("Chapters") && set.Tracks[0].Sources.Contains("Description"), "Set source labels missing.");
 Check(set.Tracks.Any(x => x.Start == 5400 && x.Title == "Third Song"), "90-minute timestamp was not parsed.");
 Check(set.Tracks.Any(x => x.Start == 300 && x.Sources.Contains("Comments")), "Community tracklist was not parsed.");
-Check(set.CoverageSeconds() > 300 && set.CoverageSeconds() < 500, "Coverage should use known spans, not the whole set.");
+var strayComment = SetTrackParser.Parse("""{"title":"DJ set","duration":600,"comments":[{"text":"What's that song at 03:00? Artist X - maybe?"},{"text":"05:00 Artist Y - sounds familiar"}]}""",
+    "https://www.youtube.com/watch?v=stray", commentsOnly: true);
+Check(strayComment.Tracks.Count == 0, "Isolated comments should not become a tracklist.");
+var casualTimestamps = SetTrackParser.Parse("""{"title":"DJ set","duration":600,"comments":[{"text":"00:10 great beat\n01:00 that drop\n02:00 love this\n03:00 amazing crowd"}]}""",
+    "https://www.youtube.com/watch?v=casual", commentsOnly: true);
+Check(casualTimestamps.Tracks.Count == 0, "A comment with several casual timestamps should not become a tracklist.");
+var unorderedComment = SetTrackParser.Parse("""{"title":"DJ set","duration":600,"comments":[{"text":"Tracklist:\n03:00 Artist C - Third\n01:00 Artist A - First\n02:00 Artist B - Second"}]}""",
+    "https://www.youtube.com/watch?v=unordered", commentsOnly: true);
+Check(unorderedComment.Tracks.Count == 0, "An unordered comment should not be trusted as a tracklist.");
+Check(set.CoverageSeconds() > 300 && set.CoverageSeconds() < 1200, "Coverage should use known spans, not the whole set.");
+var markerOnlySet = SetTrackParser.Parse("""{"title":"DJ set","duration":600,"chapters":[{"start_time":0,"end_time":200,"title":"Opening track"},{"start_time":200,"end_time":400,"title":"Another song"},{"start_time":400,"end_time":600,"title":"Closing tune"}]}""",
+    "https://www.youtube.com/watch?v=chapterset");
+Check(markerOnlySet.Tracks.Count == 3 && markerOnlySet.Tracks.All(x => x.Sources.Contains("Chapters")) &&
+    markerOnlySet.CoverageSeconds() == 600, "YouTube chapter markers should create a complete set timeline even without artist names.");
+var creditedChapter = SetTrackParser.Parse("""{"title":"DJ set","duration":300,"chapters":[{"start_time":0,"end_time":300,"title":"Love Made Me Do It (Guy J Remix), by Guy J"}]}""",
+    "https://www.youtube.com/watch?v=credited");
+Check(creditedChapter.Tracks.Count == 1 && creditedChapter.Tracks[0].Artist == "Guy J" &&
+    creditedChapter.Tracks[0].Title == "Love Made Me Do It (Guy J Remix)", "Chapter artist credit was not parsed.");
+if (Environment.GetEnvironmentVariable("MONODROP_CHAPTER_JSON") is { Length: > 0 } chapterFixture)
+{
+    var actualChapters = SetTrackParser.Parse(File.ReadAllText(chapterFixture), "https://www.youtube.com/watch?v=oplp8BMjC38");
+    Check(actualChapters.Tracks.Count >= 25 && actualChapters.Tracks.Any(x => x.Artist == "Guy J"),
+        "Real YouTube chapter list was not interpreted correctly.");
+}
 Check(SetTrackParser.TryParseTime("1:30:00", out var parsedTime) && parsedTime == 5400, "Hour timestamp parse failed.");
 Check(!SetTrackParser.TryParseTime("2:99", out _), "Invalid timestamp accepted.");
 var ordinaryVideo = SetTrackParser.Parse("""{"title":"Me at the zoo","duration":19,"description":"00:00 Intro\n00:05 The cool thing\n00:17 End","chapters":[{"start_time":0,"end_time":5,"title":"Intro"},{"start_time":5,"end_time":17,"title":"The cool thing"},{"start_time":17,"end_time":19,"title":"End"}]}""", "https://www.youtube.com/watch?v=jNQXAC9IVRw");
 Check(ordinaryVideo.Tracks.Count == 0, "Ordinary video chapters were falsely identified as songs.");
 var trailingTime = SetTrackParser.Parse("""{"title":"Club set","duration":300,"description":"Artist Z - Closing Song [04:00]"}""", "https://example.org/set");
 Check(trailingTime.Tracks.Count == 1 && trailingTime.Tracks[0].Start == 240, "Tracklist with a trailing timestamp was not parsed.");
-var audioJson = System.Text.Encoding.UTF8.GetBytes("""
-{"status":"success","result":[{"offset":"00:48","songs":[{"title":"Second Song","artist":"Artist B","score":81}]},{"offset":"01:48","songs":[{"title":"Second Song","artist":"Artist B","score":82}]}]}
-""");
-var audioMatches = SetAudioRecognition.Parse(audioJson, 6000);
-Check(audioMatches.Count == 2 && audioMatches[0].Sources.Contains("AudD audio"), "AudD response parsing failed.");
-Check(SetAudioRecognition.Parse(System.Text.Encoding.UTF8.GetBytes("""{"status":"success","result":null}"""), 6000).Count == 0,
-    "No audio match should produce an empty list.");
-Check(SetAudioRecognition.EstimateRequests(3600) == 60, "Audio use estimate is incorrect.");
-var fullScanFields = SetAudioRecognition.RequestFields("https://example.org/set", "secret", 14400, null);
-Check(fullScanFields["limit"] == "180" && int.Parse(fullScanFields["skip"]) >= 6 && fullScanFields["url"] == "https://example.org/set",
-    "Long-set audio request did not cap usage or send the public URL.");
-var gapFields = SetAudioRecognition.RequestFields("https://example.org/set", "secret", 14400, 1800);
-Check(gapFields["limit"] == "1" && gapFields["skip_first_seconds"] == "1800" && gapFields["skip"] == "0",
-    "Gap rescan should analyze only one chunk at the requested timestamp.");
+using var firstHit = JsonDocument.Parse("""{"type":"track","position":350,"start":263,"artist":"Delta 9 & DJ Dave","title":"Breaking the Sound","matches":1}""");
+using var secondHit = JsonDocument.Parse("""{"type":"track","position":305,"start":263,"artist":"Delta 9 & DJ Dave","title":"Breaking the Sound","matches":1}""");
+Check(SetFreeRecognition.TryTrack(firstHit.RootElement, 3849, out var hit1), "First free recognition result was not parsed.");
+Check(hit1.End == 362, "Recognized interval must match the 12-second fingerprint sample.");
+Check(SetFreeRecognition.TryTrack(secondHit.RootElement, 3849, out var hit2), "Second free recognition result was not parsed.");
+var consolidated = SetFreeRecognition.Consolidate([hit1, hit2]);
+Check(consolidated.Count == 1 && consolidated[0].AudioHits == 2 && consolidated[0].Sources.Contains("Shazam audio"),
+    "Repeated audio recognition should confirm one track.");
+using var wrongMix = JsonDocument.Parse("""{"type":"track","position":575,"start":575,"artist":"Various Artists","title":"Continuous DJ Mix","matches":3}""");
+Check(!SetFreeRecognition.TryTrack(wrongMix.RootElement, 3849, out _), "Whole-mix false positive accepted as a song.");
+Check(SetRecordingLookup.Score(hit1, "Delta 9 & DJ Dave - Breaking the Sound (Official Audio)", 278) > 2 &&
+    SetRecordingLookup.Score(hit1, "Delta 9 & DJ Dave - Breaking the Sound (Live)", 278) < 3 &&
+    SetRecordingLookup.Score(hit1, "Delta 9 - Hardcorps (Side A)", 1840) == 0,
+    "Suggested recordings must reject unrelated long mixes.");
+using var linkedHit = JsonDocument.Parse("""{"type":"track","position":350,"start":263,"artist":"Delta 9","title":"Breaking the Sound","matches":1,"reference":"https://www.shazam.com/song/123","artwork":"https://is1-ssl.mzstatic.com/image/test.jpg"}""");
+Check(SetFreeRecognition.TryTrack(linkedHit.RootElement, 3849, out var linked) && linked.ReferenceUrl is not null && linked.ArtworkUrl is not null,
+    "Audio identification should keep its reference link and art.");
+var noTrackSet = SetTrackParser.Parse("""{"title":"TokyoGabber Radio #004 Egomania vs Kamikaze","duration":3849,"description":"Evil mixxxxxxxxxxxx","chapters":[]}""",
+    "https://youtu.be/HqvsiiS-edY");
+Check(noTrackSet.Tracks.Count == 0, "The reported set should proceed to audio recognition.");
+if (Environment.GetEnvironmentVariable("MONODROP_COMMENT_JSON") is { Length: > 0 } commentFixture)
+{
+    var actualComments = SetTrackParser.Parse(File.ReadAllText(commentFixture), "https://youtu.be/HqvsiiS-edY", commentsOnly: true);
+    Check(actualComments.Tracks.Count == 0, "Timestamped reactions from the reported set must not be treated as a tracklist.");
+}
 Localization.SetLanguage(Localization.BrazilianPortuguese);
-Check(Localization.Translate("Identify set tracks") == "Identificar faixas do set" && Localization.Translate("AudD audio") == "Áudio AudD",
+Check(Localization.Translate("Analyze tracks") == "Analisar faixas" && Localization.Translate("Shazam audio") == "Áudio Shazam",
     "Set UI translation failed.");
+Check(Localization.Translate("Audio recognition service is rate limited. Try again later.").StartsWith("O serviço", StringComparison.Ordinal),
+    "Audio rate-limit warning must be translated.");
 Localization.SetLanguage(Localization.English);
-var setStoreRoot = Path.Combine(Path.GetTempPath(), "monodrop-set-check-" + Guid.NewGuid().ToString("N"));
-try
-{
-    SetSessionStore.DirectoryPathOverride = setStoreRoot;
-    SetSessionStore.Save(set);
-    var reloaded = SetSessionStore.Load(set.Url);
-    Check(reloaded?.Tracks.Count == set.Tracks.Count && reloaded.Tracks[0].Sources.Contains("Chapters"), "Set session could not be resumed.");
-}
-finally
-{
-    SetSessionStore.DirectoryPathOverride = null;
-    if (Directory.Exists(setStoreRoot)) Directory.Delete(setStoreRoot, recursive: true);
-}
 if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SET_URL") is { Length: > 0 } liveUrl && ToolLocator.Find("yt-dlp.exe") is { } ytDlp)
 {
     using var liveCancel = new CancellationTokenSource(TimeSpan.FromSeconds(85));
@@ -282,5 +328,35 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SET_URL") is { Length: > 0
     Check(liveSet.Title.Length > 0 && liveSet.Duration > 0, "Live set metadata extraction failed.");
     Console.WriteLine($"Live metadata OK: {liveSet.Title}; {liveSet.Duration:0}s; {liveSet.Tracks.Count} detected tracks");
 }
+if (Environment.GetEnvironmentVariable("MONODROP_LIVE_CLIP_URL") is { Length: > 0 } clipUrl && ToolLocator.Find("yt-dlp.exe") is { } clipTool)
+{
+    var clipRoot = Path.Combine(Path.GetTempPath(), "monodrop-live-clip-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(clipRoot);
+    try
+    {
+        using var manager = new DownloadManager(new ProcessRunner(clipTool), System.Windows.Threading.Dispatcher.CurrentDispatcher);
+        var completed = new TaskCompletionSource<DownloadJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.Finished += job => completed.TrySetResult(job);
+        var clipOptions = new DownloadOptions([clipUrl], true, "MP3", "128 kbps", clipRoot, "Título", false,
+            SegmentStart: 30, SegmentEnd: 42, SegmentTitle: "Clip integration");
+        var clipJob = new DownloadJob { Url = clipUrl, Title = "Clip integration", Options = clipOptions, SingleItem = true };
+        manager.Enqueue([clipJob]);
+        var result = await completed.Task.WaitAsync(TimeSpan.FromMinutes(2));
+        Check(result.State == DownloadState.Completed && result.OutputPath is { } output && File.Exists(output),
+            "Marked segment did not finish through the download queue: " + result.Error);
+        Console.WriteLine("Live marked segment OK: " + Path.GetFileName(result.OutputPath));
+    }
+    finally { if (Directory.Exists(clipRoot)) Directory.Delete(clipRoot, recursive: true); }
+}
+if (Environment.GetEnvironmentVariable("MONODROP_LIVE_RECORDING") == "1" && ToolLocator.Find("yt-dlp.exe") is { } searchTool)
+{
+    using var lookupCancel = new CancellationTokenSource(TimeSpan.FromSeconds(65));
+    var recording = await new SetRecordingLookup(new ProcessRunner(searchTool)).FindAsync(
+        new SetTrack { Artist = "DJ Chosen Few", Title = "Name of the DJ (Extended Mixxx Remastered)" }, lookupCancel.Token);
+    Check(recording is { Platform: "YouTube", MatchScore: >= 2.5, ThumbnailUrl: not null } &&
+        recording.Url.StartsWith("https://www.youtube.com/watch?v=", StringComparison.Ordinal),
+        "A verified public recording and thumbnail were not returned for a known track.");
+    Console.WriteLine("Live recording lookup OK: " + recording!.Title);
+}
 
-Console.WriteLine("Checks OK: downloads, playlists, set tracklists, audio response, translations, persistence, and cancellation");
+Console.WriteLine("Checks OK: downloads, playlists, set tracklists, audio response, translations, settings, and cancellation");

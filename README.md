@@ -35,7 +35,7 @@
 
 By default, downloads go to the **Downloads folder configured in Windows**, even if you moved it to another drive. You can choose a different folder in the app.
 
-The package is portable. It includes .NET, yt-dlp, and FFmpeg, so there is no separate runtime or media-tool setup. Keep the extracted files together.
+The package is portable. It includes .NET, yt-dlp, FFmpeg, and the optional set recognizer, so there is no separate runtime or media-tool setup. Keep the extracted files together.
 
 ### About the Windows SmartScreen warning
 
@@ -50,16 +50,18 @@ If the hashes match and you trust the source, choose **More info → Run anyway*
 ## How to use it
 
 1. Paste a public media link and select **Analyze**.
-2. Review the result. For a playlist, select the tracks you want.
+2. Review the result and, for a single link, press **Play preview** if you want to listen. For a playlist, select the tracks you want.
 3. Choose the format and output folder, then start the download.
 
 In video mode, choose **GIF** to turn a video (including a source presented as a GIF but delivered as video) into an animated `.gif` file. GIF has no audio and may be much larger than the source video.
 
 ### Identify tracks in a set
 
-Analyze a public video or audio link, then choose **Identify set tracks**. MONODROP reads chapter markers and timestamped tracklists in the description. If neither contains tracks, it checks public comments. You can also check comments again, review or add tracks, jump to a timestamp, see unmapped intervals, and export or copy the tracklist. Progress is saved locally so you can reopen the same link later.
+Analyze a public video or audio link, then choose **Analyze tracks** on the same page. This step is optional; you can download immediately without waiting for track identification. MONODROP checks YouTube chapter markers, timestamped descriptions, complete tracklists in public comments, and audio samples with the bundled [ShazamIO](https://github.com/shazamio/ShazamIO) helper. It checks every available source and combines the evidence, even when an earlier source found tracks. No account, API key, or payment is required. Audio analysis supports sets up to four hours and may take several minutes.
 
-Audio recognition is optional. It uses [AudD's long-file API](https://docs.audd.io/enterprise/) and requires **your own AudD token**. The app shows an upper bound on billable audio chunks and asks before sending the public link. It never saves the token. A full scan samples roughly once a minute, less often on sets longer than three hours to stay within a 180-chunk limit; **Rescan largest gap** checks one more chunk. Audio scans support sets up to 12 hours. AudD may charge for usage. Results may be incomplete or wrong, especially in transitions or heavily altered music. Confidence labels are estimates, and the AudD score is not shown as a percentage of accuracy. Unknown time ranges remain visible for manual review.
+The timeline shows identified songs and unknown intervals. Clicking a segment selects its time; playback starts only when you press **Play preview**. Each result shows its sources and a simple confidence label, not an invented accuracy percentage. You can correct track names and times, mark a separate clip start and end, download that part, and copy or export the tracklist.
+
+MONODROP searches public YouTube and SoundCloud recordings in the background and shows a matching link and thumbnail for review. Each track has its own preview and download actions; a strong recording match can be downloaded in full directly from its row, without selecting the track. **Download full set** saves the original media. **Download all identified tracks** becomes available when every track has a strong recording match or reliable clip bounds. If no recording is verified, a track with known boundaries can be cut from the set. Tracks without a safe end time need manual review before a batch download. A Spotify catalog listing is not treated as downloadable audio. Track analysis stays in memory for the current session; export the tracklist if you want to keep it. Audio recognition can miss obscure, altered, or overlapping songs. Its unofficial Shazam connection may be unavailable or rate limited; when that happens, MONODROP stops retrying and leaves unknown intervals for review.
 
 MONODROP uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) for supported public media. For public Spotify track, album, and playlist links, it reads the public metadata and searches YouTube for matching audio. **It does not extract audio from Spotify.** Automatic matching can pick a different recording, and long playlists may be shown only in part.
 

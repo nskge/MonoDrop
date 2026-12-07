@@ -1,5 +1,8 @@
 using System.IO;
+using System.Diagnostics;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -24,6 +27,11 @@ internal static class Program
             Left = -20000, Top = -20000, ShowInTaskbar = false
         };
         window.Show();
+        window.UpdateLayout();
+        var navigationScrollTop = ((ScrollViewer)window.FindName("MainScroll"))
+            .TransformToAncestor(window).Transform(new Point(0, 0)).Y;
+        if (navigationScrollTop < 38)
+            throw new InvalidOperationException("The navigation scrollbar overlaps the window controls.");
         if (MonoDrop.Localization.CurrentLanguage != MonoDrop.Localization.English)
             throw new InvalidOperationException("Legacy settings should open the updated app in English.");
         var analysisCancelField = typeof(MainWindow).GetField("_analysisCancel", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -149,27 +157,184 @@ internal static class Program
         if (((Button)window.FindName("IdentifySetButton")).Visibility != Visibility.Visible ||
             ((Border)window.FindName("PlaylistPanel")).Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Set identification action should appear only for a single media item.");
-        SetSessionStore.DirectoryPathOverride = Path.GetFullPath("dist/visual-set-sessions");
         var setUrl = "https://www.youtube.com/watch?v=visualset";
-        SetSessionStore.Save(new SetSession { Url = setUrl, Title = "Set de verificação visual", Duration = 2400, Tracks =
+        var visualSet = new SetSession { Url = setUrl, Title = "Set de verificação visual", Duration = 2400, Tracks =
         [
             new SetTrack { Start = 0, End = 180, Artist = "Artista A", Title = "Primeira música", Sources = ["Chapters", "Description"] },
-            new SetTrack { Start = 200, End = 300, Artist = "Artista B", Title = "Segunda música", Sources = ["AudD audio"], AudioHits = 2 },
+            new SetTrack { Start = 200, End = 300, Artist = "Artista B", Title = "Segunda música", Sources = ["Shazam audio"], AudioHits = 2, ReferenceUrl = "https://www.shazam.com/song/123" },
             new SetTrack { Start = 600, Artist = "Artista C", Title = "Terceira música", Sources = ["Comments"], Evidence = "10:00 Artista C - Terceira música" }
-        ] });
-        var setWindow = new SetWindow(setUrl, "Set de verificação visual", new ProcessRunner("yt-dlp.exe"))
-        { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false };
-        setWindow.Show();
-        if (((ListBox)setWindow.FindName("TracksList")).Items.Count != 3 ||
-            ((StackPanel)setWindow.FindName("Timeline")).Children.Count < 3)
-            throw new InvalidOperationException("Set review window did not render tracks and gaps.");
-        CaptureWindow(setWindow, "24-set-review", 1050, 780);
-        CaptureWindow(setWindow, "25-set-review-compact", 730, 560);
-        ((ScrollViewer)setWindow.Content).ScrollToEnd();
-        setWindow.UpdateLayout();
-        CaptureWindow(setWindow, "26-set-review-compact-bottom", 730, 560);
-        setWindow.Close();
-        SetSessionStore.DirectoryPathOverride = null;
+        ] };
+        var setPanel = (SetAnalysisPanel)window.FindName("SetPanel");
+        setPanel.ConfigureAsync(setUrl, "Set de verificação visual", new ProcessRunner("yt-dlp.exe")).GetAwaiter().GetResult();
+        typeof(SetAnalysisPanel).GetField("_session", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(setPanel, visualSet);
+        typeof(SetAnalysisPanel).GetMethod("Refresh", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(setPanel, null);
+        setPanel.Visibility = Visibility.Visible;
+        if (((ListBox)setPanel.FindName("TracksList")).Items.Count != 3 ||
+            ((StackPanel)setPanel.FindName("Timeline")).Children.Count < 3)
+            throw new InvalidOperationException("Inline set panel did not render tracks and gaps.");
+        ((TextBox)setPanel.FindName("TrackSearchBox")).Text = "Artista B";
+        if (((ListBox)setPanel.FindName("TracksList")).Items.Count != 1)
+            throw new InvalidOperationException("Set track search did not filter rows.");
+        ((TextBox)setPanel.FindName("TrackSearchBox")).Text = "";
+        scroll.ScrollToVerticalOffset(380);
+        Capture(window, "24-set-inline", 1440, 850);
+        scroll.ScrollToVerticalOffset(520);
+        Capture(window, "25-set-inline-compact", 700, 720);
+        if (Grid.GetRow((StackPanel)setPanel.FindName("AnalysisRight")) != 1)
+            throw new InvalidOperationException("The set details should stack below the track list in a narrow window.");
+        var resultCardForLayout = (Border)window.FindName("ResultCard");
+        resultCardForLayout.Visibility = Visibility.Collapsed;
+        window.Width = 1440; window.Height = 850; window.UpdateLayout();
+        var panelTop = setPanel.TransformToAncestor((Visual)scroll.Content).Transform(new Point(0, 0)).Y;
+        scroll.ScrollToVerticalOffset(panelTop);
+        Capture(window, "29-set-reference-layout", 1440, 850);
+        resultCardForLayout.Visibility = Visibility.Visible;
+        ((ListBox)setPanel.FindName("TracksList")).SelectedIndex = 1;
+        if (((MediaElement)setPanel.FindName("PreviewPlayer")).Source is not null)
+            throw new InvalidOperationException("Selecting a track must not start playback automatically.");
+        if (((Border)setPanel.FindName("RecordingCard")).Visibility != Visibility.Visible ||
+            ((Button)setPanel.FindName("DownloadRecordingButton")).Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Audio reference should be visible without presenting it as a downloadable recording.");
+        scroll.ScrollToVerticalOffset(1150);
+        Capture(window, "26-set-preview-and-segment", 1440, 850);
+        typeof(SetAnalysisPanel).GetField("_selectedTrack", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(setPanel,
+            ((ListBox)setPanel.FindName("TracksList")).SelectedItem);
+        typeof(SetAnalysisPanel).GetField("_selectedTime", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(setPanel, 250d);
+        typeof(SetAnalysisPanel).GetMethod("RenderTimeline", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(setPanel, null);
+        scroll.ScrollToVerticalOffset(380);
+        Capture(window, "27-set-selected-segment", 1440, 850);
+        if (ToolLocator.Find("ffmpeg.exe") is { } ffmpeg)
+        {
+            var previewWorkdir = Path.Combine(Path.GetTempPath(), "MonoDrop-set-visual-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(previewWorkdir);
+            var sourceAudio = Path.Combine(previewWorkdir, "source.wav");
+            var startInfo = new ProcessStartInfo(ffmpeg) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var argument in new[] { "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=20", sourceAudio })
+                startInfo.ArgumentList.Add(argument);
+            using (var process = Process.Start(startInfo)!) { process.WaitForExit(); if (process.ExitCode != 0) throw new InvalidOperationException("Could not prepare preview fixture."); }
+            typeof(SetAnalysisPanel).GetField("_workdir", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(setPanel, previewWorkdir);
+            ((TextBox)setPanel.FindName("EditTime")).Text = "0:00";
+            typeof(SetAnalysisPanel).GetField("_selectedTime", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(setPanel, 0d);
+            window.Dispatcher.BeginInvoke(() => setPanel.GetType().GetMethod("PreviewClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(setPanel, [setPanel, new RoutedEventArgs()]));
+            Task? previewTask = null;
+            var until = DateTime.UtcNow.AddSeconds(12);
+            while (DateTime.UtcNow < until)
+            {
+                var frame = new DispatcherFrame();
+                var tick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+                tick.Tick += (_, _) => { tick.Stop(); frame.Continue = false; };
+                tick.Start(); Dispatcher.PushFrame(frame);
+                previewTask = (Task?)setPanel.GetType().GetField("_previewTask", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(setPanel);
+                if (previewTask?.IsCompleted == true) break;
+            }
+            if (previewTask?.IsCompleted != true || !File.Exists(Path.Combine(previewWorkdir, "preview-0.mp3")) ||
+                ((MediaElement)setPanel.FindName("PreviewPlayer")).Source is null)
+                throw new InvalidOperationException("The WPF set preview did not generate and open its short audio file.");
+            var recordingUrl = "https://www.youtube.com/watch?v=visualpreview";
+            visualSet.Tracks[1].SuggestedRecording = new SetRecordingCandidate(recordingUrl, "Segunda música", "Artista B", 20, null, "YouTube", 3.2);
+            setPanel.GetType().GetMethod("Refresh", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(setPanel, null);
+            ((ListBox)setPanel.FindName("TracksList")).SelectedIndex = 0;
+            ((ListBox)setPanel.FindName("TracksList")).SelectedIndex = 1;
+            scroll.ScrollToVerticalOffset(1020);
+            Capture(window, "28-set-row-actions", 1440, 850);
+            MonoDrop.Localization.SetLanguage(MonoDrop.Localization.BrazilianPortuguese);
+            setPanel.RefreshLanguage();
+            MonoDrop.Localization.Apply(window);
+            Capture(window, "30-set-reference-ptbr", 1440, 850);
+            MonoDrop.Localization.SetLanguage(MonoDrop.Localization.English);
+            setPanel.RefreshLanguage();
+            MonoDrop.Localization.Apply(window);
+            if (!((Button)setPanel.FindName("PlayRecordingPreviewButton")).IsEnabled)
+                throw new InvalidOperationException("A matched recording should have an explicit preview action.");
+            var recordingDir = Path.Combine(previewWorkdir, "recording-" +
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(recordingUrl)))[..16]);
+            Directory.CreateDirectory(recordingDir);
+            File.Copy(sourceAudio, Path.Combine(recordingDir, "source.wav"));
+            window.Dispatcher.BeginInvoke(() => setPanel.GetType().GetMethod("PreviewRecordingClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(setPanel, [setPanel, new RoutedEventArgs()]));
+            var recordingUntil = DateTime.UtcNow.AddSeconds(12);
+            while (DateTime.UtcNow < recordingUntil)
+            {
+                var frame = new DispatcherFrame();
+                var tick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+                tick.Tick += (_, _) => { tick.Stop(); frame.Continue = false; };
+                tick.Start(); Dispatcher.PushFrame(frame);
+                previewTask = (Task?)setPanel.GetType().GetField("_previewTask", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(setPanel);
+                if (previewTask?.IsCompleted == true) break;
+            }
+            if (previewTask?.IsCompleted != true || !File.Exists(Path.Combine(recordingDir, "preview-0.mp3")) ||
+                ((MediaElement)setPanel.FindName("PreviewPlayer")).Source is null)
+                throw new InvalidOperationException("The matched recording preview did not play on explicit request.");
+            var mainPreviewWorkdir = Path.Combine(Path.GetTempPath(), "MonoDrop-preview-visual-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(mainPreviewWorkdir);
+            File.Copy(sourceAudio, Path.Combine(mainPreviewWorkdir, "source.wav"));
+            typeof(MainWindow).GetField("_mainPreviewWorkdir", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, mainPreviewWorkdir);
+            window.Dispatcher.BeginInvoke(() => Invoke(window, "MainPreviewClicked", window, new RoutedEventArgs()));
+            Task? mainPreviewTask = null;
+            var mainUntil = DateTime.UtcNow.AddSeconds(12);
+            while (DateTime.UtcNow < mainUntil)
+            {
+                var frame = new DispatcherFrame();
+                var tick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
+                tick.Tick += (_, _) => { tick.Stop(); frame.Continue = false; };
+                tick.Start(); Dispatcher.PushFrame(frame);
+                mainPreviewTask = (Task?)typeof(MainWindow).GetField("_mainPreviewTask", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(window);
+                if (mainPreviewTask?.IsCompleted == true) break;
+            }
+            if (mainPreviewTask?.IsCompleted != true || !File.Exists(Path.Combine(mainPreviewWorkdir, "preview-0.mp3")) ||
+                ((MediaElement)window.FindName("MainPreviewPlayer")).Source is null)
+                throw new InvalidOperationException("The main download page did not play its source preview.");
+            Invoke(window, "MainPreviewStopClicked", window, new RoutedEventArgs());
+            Invoke(window, "CleanMainPreviewWorkdir", (object)null!);
+            if (Directory.Exists(mainPreviewWorkdir)) throw new InvalidOperationException("Main preview temporary files were not removed.");
+            setPanel.GetType().GetMethod("StopPreviewClicked", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(setPanel, [setPanel, new RoutedEventArgs()]);
+            setPanel.CleanWorkdir();
+            if (Directory.Exists(previewWorkdir)) throw new InvalidOperationException("Temporary preview files were not removed.");
+        }
+        setPanel.CleanWorkdir();
+        var batchPanel = new SetAnalysisPanel();
+        batchPanel.ConfigureAsync("https://www.youtube.com/watch?v=visualbatch", "Batch fixture", new ProcessRunner("yt-dlp.exe"))
+            .GetAwaiter().GetResult();
+        var chapterTrack = new SetTrack { Start = 10, End = 180, Artist = "Artist A", Title = "Known chapter", Sources = ["Chapters"] };
+        var recordingTrack = new SetTrack { Start = 180, Artist = "Artist B", Title = "Known recording", Sources = ["Shazam audio"],
+            SuggestedRecording = new SetRecordingCandidate("https://www.youtube.com/watch?v=knownsong", "Known recording", "Artist B", 180, null,
+                "YouTube", 3.2) };
+        typeof(SetAnalysisPanel).GetField("_session", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(batchPanel,
+            new SetSession { Title = "Batch fixture", Duration = 400, Tracks = [chapterTrack, recordingTrack] });
+        typeof(SetAnalysisPanel).GetField("_lookupReady", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(batchPanel, true);
+        batchPanel.GetType().GetMethod("Refresh", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(batchPanel, null);
+        IReadOnlyList<SetDownloadSelection>? batch = null;
+        batchPanel.DownloadAllRequested += choices => batch = choices;
+        batchPanel.GetType().GetMethod("DownloadAllTracksClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(batchPanel, [batchPanel, new RoutedEventArgs()]);
+        if (batch is not { Count: 2 } || batch.Count(x => x.Recording is not null) != 1 || batch.Count(x => x.Start is not null) != 1)
+            throw new InvalidOperationException("Batch selection must prefer a verified recording and clip only the unmatched track.");
+        SetRecordingCandidate? directRecording = null;
+        batchPanel.DownloadRecordingRequested += candidate => directRecording = candidate;
+        batchPanel.GetType().GetMethod("DownloadFullTrackClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(batchPanel, [new Button { Tag = recordingTrack }, new RoutedEventArgs()]);
+        if (directRecording != recordingTrack.SuggestedRecording || ((ListBox)batchPanel.FindName("TracksList")).SelectedItem is not null)
+            throw new InvalidOperationException("A full track must download from its own row without selecting it first.");
+        var fullSetRequested = false;
+        batchPanel.DownloadFullSetRequested += () => fullSetRequested = true;
+        batchPanel.GetType().GetMethod("DownloadFullSetClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(batchPanel, [batchPanel, new RoutedEventArgs()]);
+        if (!fullSetRequested) throw new InvalidOperationException("The full set action must be independent of track selection.");
+        ((TextBox)batchPanel.FindName("EditTime")).Text = "0:10";
+        batchPanel.GetType().GetMethod("MarkStartClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(batchPanel, [batchPanel, new RoutedEventArgs()]);
+        ((TextBox)batchPanel.FindName("EditTime")).Text = "0:20";
+        batchPanel.GetType().GetMethod("MarkEndClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(batchPanel, [batchPanel, new RoutedEventArgs()]);
+        if (((TextBox)batchPanel.FindName("ClipStart")).Text != "0:00:10" ||
+            ((TextBox)batchPanel.FindName("ClipEnd")).Text != "0:00:20")
+            throw new InvalidOperationException("Clip markers must survive changes to the track editor time.");
+        batchPanel.Shutdown();
+        setPanel.GetType().GetMethod("BackToMediaClicked", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(setPanel, [setPanel, new RoutedEventArgs()]);
+        if (setPanel.Visibility != Visibility.Collapsed || ((Border)window.FindName("ResultCard")).Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Back to media should restore the normal download card.");
         window.Close();
         if (File.Exists(AppSettings.SettingsPathOverride)) File.Delete(AppSettings.SettingsPathOverride);
         Console.WriteLine("WPF screenshots generated in dist/screenshots (fixture states are synthetic).");

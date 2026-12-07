@@ -7,6 +7,8 @@ obj/
 *.exe
 *.dll
 *.pdb
+__pycache__/
+*.pyc
 *.zip
 downloads/
 dist/

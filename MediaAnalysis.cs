@@ -46,6 +46,7 @@ public sealed class MediaAnalysis
     public string? OriginalQuality { get; init; }
     public bool Truncated { get; init; }
     public int? ReportedCount { get; init; }
+    public SetSession? SetMetadata { get; init; }
     public bool IsCollection => Kind is MediaKind.Playlist or MediaKind.Album or MediaKind.Set;
 
     public static MediaAnalysis Parse(string json, string sourceUrl)
@@ -95,6 +96,10 @@ public sealed class MediaAnalysis
             duration = TimeSpan.FromSeconds(tracks.Sum(x => x.Duration!.Value.TotalSeconds));
         var quality = Number(root, "abr") is { } abr ? Localization.Format("{0:0} kbps {1}", abr, Localization.Translate("na origem")) :
             Number(root, "tbr") is { } tbr ? Localization.Format("{0:0} kbps {1}", tbr, Localization.Translate("na origem")) : null;
+        SetSession? setMetadata = null;
+        if (!isCollection)
+            try { setMetadata = SetTrackParser.Parse(json, sourceUrl); }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException) { }
         return new MediaAnalysis
         {
             SourceUrl = sourceUrl,
@@ -109,7 +114,8 @@ public sealed class MediaAnalysis
             Duration = duration,
             OriginalQuality = quality,
             Truncated = entries is { } e && e.GetArrayLength() > 2000,
-            ReportedCount = Int(root, "playlist_count") ?? (entries is { } a ? a.GetArrayLength() : null)
+            ReportedCount = Int(root, "playlist_count") ?? (entries is { } a ? a.GetArrayLength() : null),
+            SetMetadata = setMetadata
         };
     }
 

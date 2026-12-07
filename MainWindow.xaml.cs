@@ -27,8 +27,10 @@ public partial class MainWindow : Window
     private DispatcherTimer? _debounce;
     private DispatcherTimer? _toastTimer;
     private CancellationTokenSource? _analysisCancel;
+    private CancellationTokenSource? _mainPreviewCancel;
     private CancellationTokenSource? _imageCancel;
     private Task? _analysisTask;
+    private Task? _mainPreviewTask;
     private MediaAnalysis? _analysis;
     private bool _audioOnly;
     private bool _sidebarCollapsed;
@@ -38,6 +40,7 @@ public partial class MainWindow : Window
     private string _mode = "single";
     private string _outputDirectory = "";
     private string _analysisInput = "";
+    private string _mainPreviewWorkdir = "";
     private bool _analysisAutomatic;
     private int _toastVersion;
     private int _gridShown = 60;
@@ -45,6 +48,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => WindowWorkArea.Attach(this);
         _settings = AppSettings.Load();
         Localization.SetLanguage(_settings.Language);
         LegacyCookieArtifactCleanup.CleanupStaleLeases();
@@ -53,6 +57,17 @@ public partial class MainWindow : Window
         _runner = new ProcessRunner(executable);
         _analyzer = new MediaAnalyzer(_runner);
         _downloads = new DownloadManager(_runner, Dispatcher);
+        SetPanel.DownloadSegmentRequested += QueueSetSegment;
+        SetPanel.DownloadRecordingRequested += QueueSetRecording;
+        SetPanel.DownloadAllRequested += QueueSetBatch;
+        SetPanel.DownloadFullSetRequested += () => DownloadClicked(this, new RoutedEventArgs());
+        SetPanel.BackRequested += () =>
+        {
+            SetPanel.Cancel();
+            SetPanel.Visibility = Visibility.Collapsed;
+            ResultCard.Visibility = Visibility.Visible;
+            MainScroll.ScrollToTop();
+        };
         _downloads.Log += AppendLog;
         _downloads.Finished += DownloadFinished;
         _downloads.Jobs.CollectionChanged += (_, _) => RefreshQueue();
@@ -320,6 +335,8 @@ public partial class MainWindow : Window
 
     private void ApplyAnalysis(MediaAnalysis analysis)
     {
+        StopMainPreview();
+        CleanMainPreviewWorkdir();
         _analysis = analysis;
         EmptyState.Visibility = Visibility.Collapsed;
         ResultCard.Visibility = Visibility.Visible;
@@ -339,6 +356,11 @@ public partial class MainWindow : Window
                            (analysis.OriginalQuality is { } quality ? $"  ·  {quality}" : "");
         PreviewImage.Source = null;
         OpenSourceButton.IsEnabled = true;
+        MainPreviewButton.Visibility = MainPreviewStopButton.Visibility = MainPreviewStatus.Visibility =
+            analysis.IsCollection ? Visibility.Collapsed : Visibility.Visible;
+        MainPreviewStatus.Text = Localization.Translate("Preview starts only when you press Play.");
+        SetPanel.Cancel();
+        SetPanel.Visibility = Visibility.Collapsed;
         IdentifySetButton.Visibility = analysis.IsCollection || SafeUrl.IsSpotifyMusic(SafeUrl.Parse(analysis.SourceUrl)) ? Visibility.Collapsed : Visibility.Visible;
         if (analysis.IsCollection)
         {
@@ -362,6 +384,7 @@ public partial class MainWindow : Window
             var image = await _thumbnails.FirstAvailableAsync(analysis.ThumbnailCandidates, token);
             if (token.IsCancellationRequested || _analysis != analysis) return;
             PreviewImage.Source = image;
+            SetPanel.Artwork = image;
             if (image is not null && SystemParameters.ClientAreaAnimation)
                 PreviewImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
             await LoadVisibleTrackImagesAsync(token);
@@ -519,6 +542,8 @@ public partial class MainWindow : Window
 
     private void ResetPreview()
     {
+        StopMainPreview();
+        CleanMainPreviewWorkdir();
         ResultCard.Visibility = Visibility.Collapsed;
         EmptyState.Visibility = Visibility.Visible;
         EmptyStateTitle.Text = "O que vamos salvar?";
@@ -530,7 +555,10 @@ public partial class MainWindow : Window
         PreviewMeta.Text = "Metadados e formatos serão identificados";
         PreviewImage.Source = null;
         PlaylistPanel.Visibility = Visibility.Collapsed;
+        SetPanel.Cancel();
+        SetPanel.Visibility = Visibility.Collapsed;
         OpenSourceButton.IsEnabled = false;
+        MainPreviewButton.Visibility = MainPreviewStopButton.Visibility = MainPreviewStatus.Visibility = Visibility.Collapsed;
         _imageCancel?.Cancel();
     }
 
@@ -545,10 +573,171 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 
-    private void IdentifySetClicked(object sender, RoutedEventArgs e)
+    private void StopMainPreview()
+    {
+        _mainPreviewCancel?.Cancel();
+        MainPreviewPlayer.Stop();
+        MainPreviewPlayer.Source = null;
+        MainPreviewStatus.Text = Localization.Translate("Preview stopped");
+    }
+
+    private void MainPreviewStopClicked(object sender, RoutedEventArgs e) => StopMainPreview();
+    private void MainPreviewEnded(object sender, RoutedEventArgs e) => StopMainPreview();
+    private void MainPreviewFailed(object sender, ExceptionRoutedEventArgs e)
+    {
+        StopMainPreview();
+        MainPreviewStatus.Text = Localization.Translate("Could not play this preview.");
+    }
+
+    private async void MainPreviewClicked(object sender, RoutedEventArgs e)
+    {
+        _mainPreviewTask = MainPreviewCoreAsync();
+        await _mainPreviewTask;
+    }
+
+    private async Task MainPreviewCoreAsync()
+    {
+        if (_analysis is not { IsCollection: false } analysis) return;
+        StopMainPreview();
+        var cancel = new CancellationTokenSource();
+        _mainPreviewCancel = cancel;
+        MainPreviewButton.IsEnabled = false;
+        MainPreviewProgress.Visibility = Visibility.Visible;
+        MainPreviewStatus.Text = Localization.Translate("Preparing a short preview...");
+        _mainPreviewWorkdir = _mainPreviewWorkdir.Length > 0 ? _mainPreviewWorkdir :
+            Path.Combine(Path.GetTempPath(), "MonoDrop-preview-" + Guid.NewGuid().ToString("N"));
+        var workdir = _mainPreviewWorkdir;
+        try
+        {
+            var source = analysis.CanonicalUrl;
+            var suggested = false;
+            if (SafeUrl.IsSpotifyMusic(SafeUrl.Parse(source)))
+            {
+                var match = await new SetRecordingLookup(_runner).FindAsync(new SetTrack
+                    { Artist = analysis.Artist, Title = analysis.Title }, cancel.Token);
+                if (match is null) throw new InvalidDataException(Localization.Translate("No suggested recording found."));
+                source = match.Url;
+                suggested = true;
+            }
+            var path = await PreviewAudio.CreateAsync(source, 0, analysis.Duration?.TotalSeconds, workdir, cancel.Token);
+            cancel.Token.ThrowIfCancellationRequested();
+            if (_analysis != analysis) return;
+            MainPreviewPlayer.Source = new Uri(path);
+            MainPreviewPlayer.Volume = 0.7;
+            MainPreviewPlayer.Play();
+            MainPreviewStatus.Text = Localization.Translate(suggested ? "Playing a suggested recording preview." : "Playing a preview from the source.");
+        }
+        catch (OperationCanceledException)
+        {
+            if (!cancel.IsCancellationRequested) MainPreviewStatus.Text = Localization.Translate("Preview timed out.");
+        }
+        catch (Exception ex) { MainPreviewStatus.Text = SafeUrl.RedactInline(ex.Message); }
+        finally
+        {
+            MainPreviewProgress.Visibility = Visibility.Collapsed;
+            MainPreviewButton.IsEnabled = true;
+            if (_mainPreviewCancel == cancel) _mainPreviewCancel = null;
+            if (cancel.IsCancellationRequested) CleanMainPreviewWorkdir(workdir);
+            cancel.Dispose();
+        }
+    }
+
+    private void CleanMainPreviewWorkdir(string? path = null)
+    {
+        path ??= _mainPreviewWorkdir;
+        if (path.Length == 0) return;
+        var resolved = Path.GetFullPath(path);
+        var temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!resolved.StartsWith(temp, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetFileName(resolved).StartsWith("MonoDrop-preview-", StringComparison.Ordinal)) return;
+        if (Directory.Exists(resolved))
+            try { Directory.Delete(resolved, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        if (!Directory.Exists(resolved) && _mainPreviewWorkdir == path) _mainPreviewWorkdir = "";
+    }
+
+    private async void IdentifySetClicked(object sender, RoutedEventArgs e)
     {
         if (_analysis is null || _analysis.IsCollection) return;
-        new SetWindow(_analysis.CanonicalUrl, _analysis.Title, _runner) { Owner = this }.ShowDialog();
+        var analysis = _analysis;
+        SetPanel.Visibility = Visibility.Visible;
+        SetPanel.Artwork = PreviewImage.Source;
+        ResultCard.Visibility = Visibility.Collapsed;
+        try
+        {
+            await SetPanel.ConfigureAsync(analysis.CanonicalUrl, analysis.Title, _runner, analysis.Duration?.TotalSeconds, analysis.SetMetadata);
+            if (_analysis != analysis) return;
+            SetPanel.BringIntoView();
+            await SetPanel.StartAsync();
+        }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private void QueueSetSegment(string title, string artist, double start, double end)
+    {
+        if (_analysis is not { IsCollection: false } analysis) return;
+        try
+        {
+            var url = analysis.CanonicalUrl;
+            var format = _audioOnly && DownloadOptions.AudioFormats.Contains(FormatBox.SelectedItem?.ToString() ?? "")
+                ? FormatBox.SelectedItem!.ToString()! : "MP3";
+            var quality = _audioOnly && DownloadOptions.AudioQualities.Contains(QualityBox.SelectedItem?.ToString() ?? "")
+                ? QualityBox.SelectedItem!.ToString()! : "192 kbps";
+            var options = new DownloadOptions([url], true, format, quality, _outputDirectory.Trim(),
+                NameBox.SelectedItem?.ToString() ?? "Título", false, false, start, end,
+                string.IsNullOrWhiteSpace(artist) ? title : artist + " - " + title);
+            Enqueue([CreateJob(url, title, artist, options, true)]);
+        }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private void QueueSetRecording(SetRecordingCandidate candidate)
+    {
+        try
+        {
+            var format = _audioOnly && DownloadOptions.AudioFormats.Contains(FormatBox.SelectedItem?.ToString() ?? "")
+                ? FormatBox.SelectedItem!.ToString()! : "MP3";
+            var quality = _audioOnly && DownloadOptions.AudioQualities.Contains(QualityBox.SelectedItem?.ToString() ?? "")
+                ? QualityBox.SelectedItem!.ToString()! : "192 kbps";
+            var options = new DownloadOptions([candidate.Url], true, format, quality, _outputDirectory.Trim(),
+                NameBox.SelectedItem?.ToString() ?? "Título", false);
+            Enqueue([CreateJob(candidate.Url, candidate.Title, candidate.Artist, options, true, candidate.ThumbnailUrl)]);
+        }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
+    }
+
+    private void QueueSetBatch(IReadOnlyList<SetDownloadSelection> choices)
+    {
+        if (_analysis is not { IsCollection: false } analysis || choices.Count is 0 or > 500) return;
+        try
+        {
+            var format = _audioOnly && DownloadOptions.AudioFormats.Contains(FormatBox.SelectedItem?.ToString() ?? "")
+                ? FormatBox.SelectedItem!.ToString()! : "MP3";
+            var quality = _audioOnly && DownloadOptions.AudioQualities.Contains(QualityBox.SelectedItem?.ToString() ?? "")
+                ? QualityBox.SelectedItem!.ToString()! : "192 kbps";
+            var nameStyle = NameBox.SelectedItem?.ToString() ?? "Título";
+            var jobs = new List<DownloadJob>(choices.Count);
+            foreach (var choice in choices)
+            {
+                var track = choice.Track;
+                if (choice.Recording is { } recording)
+                {
+                    var options = new DownloadOptions([recording.Url], true, format, quality, _outputDirectory.Trim(), nameStyle, false);
+                    jobs.Add(CreateJob(recording.Url, track.Title, track.Artist, options, true, recording.ThumbnailUrl));
+                }
+                else if (choice.Start is { } start && choice.End is { } end)
+                {
+                    var source = analysis.CanonicalUrl;
+                    var options = new DownloadOptions([source], true, format, quality, _outputDirectory.Trim(), nameStyle, false,
+                        SegmentStart: start, SegmentEnd: end, SegmentTitle: track.Name);
+                    jobs.Add(CreateJob(source, track.Title, track.Artist, options, true));
+                }
+                else throw new InvalidOperationException("Track has no verified download source or clip bounds.");
+            }
+            Enqueue(jobs);
+        }
+        catch (Exception ex) { ShowError(SafeUrl.RedactInline(ex.Message)); }
     }
 
     private DownloadOptions CurrentOptions(IReadOnlyList<string> urls, bool playlist)
@@ -617,7 +806,7 @@ public partial class MainWindow : Window
     private void Enqueue(IReadOnlyList<DownloadJob> jobs)
     {
         if (ToolLocator.Find("yt-dlp.exe") is null) throw new InvalidOperationException("yt-dlp.exe não encontrado.");
-        if (jobs.Any(x => !x.Options.AudioOnly || x.Options.Format != "Original") &&
+        if (jobs.Any(x => !x.Options.AudioOnly || x.Options.Format != "Original" || x.Options.SegmentStart is not null) &&
             (ToolLocator.Find("ffmpeg.exe") is null || ToolLocator.Find("ffprobe.exe") is null))
             throw new InvalidOperationException("FFmpeg e ffprobe não encontrados.");
         Directory.CreateDirectory(_outputDirectory);
@@ -750,6 +939,7 @@ public partial class MainWindow : Window
         Localization.SetLanguage(LanguageBox.SelectedValue?.ToString());
         _settings.Language = Localization.CurrentLanguage;
         SaveSettings();
+        SetPanel.RefreshLanguage();
         Localization.Apply(this);
         FormatBox.Items.Refresh();
         QualityBox.Items.Refresh();
@@ -954,14 +1144,20 @@ public partial class MainWindow : Window
 
     protected override async void OnClosing(CancelEventArgs e)
     {
-        if (!_shutdownReady && (_downloads.IsRunning || _analysisTask is { IsCompleted: false }))
+        if (!_shutdownReady && (_downloads.IsRunning || _analysisTask is { IsCompleted: false } ||
+            _mainPreviewTask is { IsCompleted: false } || SetPanel.IsRunning))
         {
             e.Cancel = true;
             _analysisCancel?.Cancel();
             _imageCancel?.Cancel();
+            StopMainPreview();
+            SetPanel.Cancel();
             await _downloads.StopAsync();
+            await SetPanel.StopAsync();
             if (_analysisTask is { } task)
                 try { await task; } catch (Exception) { }
+            if (_mainPreviewTask is { } preview)
+                try { await preview; } catch (Exception) { }
             _shutdownReady = true;
             Close();
             return;
@@ -971,8 +1167,11 @@ public partial class MainWindow : Window
         _toastVersion++;
         _imageCancel?.Cancel();
         _imageCancel?.Dispose();
+        StopMainPreview();
+        CleanMainPreviewWorkdir();
         _downloads.Dispose();
         _thumbnails.Dispose();
+        SetPanel.Shutdown();
         SaveSettings();
         base.OnClosing(e);
     }

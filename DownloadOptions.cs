@@ -10,7 +10,10 @@ public sealed record DownloadOptions(
     string OutputDirectory,
     string NameStyle,
     bool Playlist,
-    bool CoverArt = false)
+    bool CoverArt = false,
+    double? SegmentStart = null,
+    double? SegmentEnd = null,
+    string? SegmentTitle = null)
 {
     public const string GifFormat = "GIF";
     public static readonly string[] VideoFormats = ["Original", GifFormat, "MP4", "MKV", "WEBM"];
@@ -35,9 +38,15 @@ public sealed record DownloadOptions(
         if (!(AudioOnly ? AudioFormats : VideoFormats).Contains(Format)) throw new ArgumentException("Formato inválido.");
         if (!(AudioOnly ? AudioQualities : VideoQualities).Contains(Quality)) throw new ArgumentException("Qualidade inválida.");
         if (!NameStyles.Contains(NameStyle)) throw new ArgumentException("Padrão de nome inválido.");
+        if (SegmentStart is not null || SegmentEnd is not null)
+        {
+            if (!AudioOnly || Playlist || Urls.Count != 1 || SegmentStart is not { } start || SegmentEnd is not { } end ||
+                !double.IsFinite(start) || !double.IsFinite(end) || start < 0 || end <= start || end - start < 2 || end - start > 14400)
+                throw new ArgumentException("Choose a valid audio segment between 2 seconds and 4 hours.");
+        }
     }
 
-    public IReadOnlyList<string> BuildArguments(string url, bool singleItem = false, string? searchQuery = null)
+    public IReadOnlyList<string> BuildArguments(string url, bool singleItem = false, string? searchQuery = null, string? ffmpegDirectory = null)
     {
         Validate();
         SafeUrl.Parse(url);
@@ -55,7 +64,20 @@ public sealed record DownloadOptions(
             }
         };
 
+        if (!string.IsNullOrWhiteSpace(ffmpegDirectory))
+            args.AddRange(["--ffmpeg-location", ffmpegDirectory]);
+
         if (CoverArt) args.Add("--write-thumbnail");
+
+        if (SegmentStart is { } clipStart && SegmentEnd is { } clipEnd)
+        {
+            static string Clock(double seconds) => TimeSpan.FromSeconds(seconds).ToString(@"hh\:mm\:ss\.fff", System.Globalization.CultureInfo.InvariantCulture);
+            args.AddRange(["--download-sections", $"*{Clock(clipStart)}-{Clock(clipEnd)}"]);
+            var name = new string((SegmentTitle ?? "set clip").Where(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' or '.' or '(' or ')').Take(90).ToArray()).Trim(' ', '.');
+            if (name.Length == 0) name = "set clip";
+            var outputIndex = args.IndexOf("-o") + 1;
+            args[outputIndex] = $"{name} [set {Math.Floor(clipStart):0}-{Math.Ceiling(clipEnd):0}].%(ext)s";
+        }
 
         if (AudioOnly)
         {

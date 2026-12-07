@@ -261,7 +261,20 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Thumb">
-          <Border x:Name="Grip" Background="{StaticResource ScrollThumbBrush}" CornerRadius="999" Margin="3,2"/>
+          <Border x:Name="Grip" Background="{StaticResource ScrollThumbBrush}" CornerRadius="4" Margin="2,2"/>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource ScrollThumbHoverBrush}"/></Trigger>
+            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource PrimaryBrush}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="ScrollThumbHorizontal" TargetType="Thumb">
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Thumb">
+          <Border x:Name="Grip" Background="{StaticResource ScrollThumbBrush}" CornerRadius="3" Margin="1,4"/>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource ScrollThumbHoverBrush}"/></Trigger>
             <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource PrimaryBrush}"/></Trigger>
@@ -271,24 +284,25 @@
     </Setter>
   </Style>
   <Style TargetType="ScrollBar">
-    <Setter Property="Width" Value="10"/>
+    <Setter Property="Width" Value="11"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ScrollBar">
-          <Grid x:Name="TrackArea" Width="{TemplateBinding Width}" Background="Transparent" Opacity="0.82">
+          <Grid x:Name="TrackArea" Width="{TemplateBinding Width}" Background="Transparent">
             <Track x:Name="PART_Track" IsDirectionReversed="True" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" Value="{TemplateBinding Value}" ViewportSize="{TemplateBinding ViewportSize}">
               <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Background="Transparent" Opacity="0"/></Track.DecreaseRepeatButton>
-              <Track.Thumb><Thumb Style="{StaticResource ScrollThumb}"/></Track.Thumb>
+              <Track.Thumb><Thumb x:Name="ScrollGrip" Style="{StaticResource ScrollThumb}"/></Track.Thumb>
               <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Background="Transparent" Opacity="0"/></Track.IncreaseRepeatButton>
             </Track>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="Orientation" Value="Horizontal">
               <Setter Property="Width" Value="Auto"/>
-              <Setter Property="Height" Value="12"/>
-              <Setter TargetName="TrackArea" Property="Height" Value="12"/>
+              <Setter Property="Height" Value="11"/>
+              <Setter TargetName="TrackArea" Property="Height" Value="11"/>
               <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+              <Setter TargetName="ScrollGrip" Property="Style" Value="{StaticResource ScrollThumbHorizontal}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

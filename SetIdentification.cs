@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -16,10 +14,27 @@ public sealed class SetTrack
     public string Title { get; set; } = "";
     public List<string> Sources { get; set; } = [];
     public string Evidence { get; set; } = "";
-    public int? ProviderScore { get; set; }
     public int AudioHits { get; set; }
+    public string? ReferenceUrl { get; set; }
+    public string? ArtworkUrl { get; set; }
     public bool NeedsReview { get; set; }
     public bool ManuallyEdited { get; set; }
+    [JsonIgnore]
+    public SetRecordingCandidate? SuggestedRecording { get; set; }
+    [JsonIgnore]
+    public bool LookupCompleted { get; set; }
+    [JsonIgnore]
+    public string DownloadChoice { get; set; } = "";
+    [JsonIgnore]
+    public bool CanDownloadChoice { get; set; }
+    [JsonIgnore]
+    public bool CanDownloadFullTrack { get; set; }
+    [JsonIgnore]
+    public bool CanDownloadClip { get; set; }
+    [JsonIgnore]
+    public bool CanPreviewRecording { get; set; }
+    [JsonIgnore]
+    public bool CanOpenTrackLink { get; set; }
     [JsonIgnore]
     public string TimeText => TimeSpan.FromSeconds(Start).ToString(Start >= 3600 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
     [JsonIgnore]
@@ -28,7 +43,7 @@ public sealed class SetTrack
     public string SourcesText => string.Join(" + ", Sources.Select(x => Localization.Translate(x == "Chapters" ? "Metadata chapters" : x)));
     [JsonIgnore]
     public string Confidence => Localization.Translate(ManuallyEdited ? "Manually reviewed" : NeedsReview ? "Review" :
-        Sources.Contains("AudD audio") && Sources.Count >= 2 ? "High" :
+        Sources.Contains("Shazam audio") && Sources.Count >= 2 ? "High" :
         (!string.IsNullOrWhiteSpace(Artist) && (Sources.Contains("Chapters") || Sources.Contains("Description"))) || AudioHits >= 2 ? "Medium" : "Low");
 }
 
@@ -38,7 +53,7 @@ public sealed class SetSession
     public string Title { get; set; } = "";
     public double Duration { get; set; }
     public List<SetTrack> Tracks { get; set; } = [];
-    public DateTimeOffset Updated { get; set; } = DateTimeOffset.UtcNow;
+    public bool AudioAnalyzed { get; set; }
     [JsonIgnore]
     public string CoverageText
     {
@@ -95,9 +110,10 @@ public static class SetTrackParser
             foreach (var comment in comments.EnumerateArray().Take(250))
             {
                 var text = Text(comment, "text");
-                AddLines(session, text, "Comments", likelySet || text?.Contains("tracklist", StringComparison.OrdinalIgnoreCase) == true);
+                AddCommentTracklist(session, text);
             }
         session.Tracks = Merge(session.Tracks);
+        InferTextEnds(session);
         return session;
     }
 
@@ -122,6 +138,24 @@ public static class SetTrackParser
         }
     }
 
+    private static void AddCommentTracklist(SetSession session, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 12000) return;
+        var candidate = new SetSession { Duration = session.Duration };
+        AddLines(candidate, text, "Comments", true);
+        var tracks = candidate.Tracks.ToArray();
+        var distinctTimes = tracks.Select(x => x.Start).Distinct().Count();
+        var hasHeading = Regex.IsMatch(text, @"\b(track\s*list|tracklist|setlist|song\s*list|faixas|músicas)\b", RegexOptions.IgnoreCase);
+        if (distinctTimes < (hasHeading ? 3 : 4)) return;
+        if (!hasHeading && tracks.Count(x => !string.IsNullOrWhiteSpace(x.Artist)) < Math.Max(2, tracks.Length / 2)) return;
+        if (tracks.Any(x => GenericLabel(x.Title))) return;
+        var lines = text.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
+        var timestampLines = lines.Count(x => Timestamp.IsMatch(x));
+        if (timestampLines == 0 || tracks.Length < timestampLines * 0.7) return;
+        if (tracks.Zip(tracks.Skip(1), (a, b) => b.Start - a.Start).Any(x => x is <= 0 or > 1800)) return;
+        session.Tracks.AddRange(tracks);
+    }
+
     public static List<SetTrack> Merge(IEnumerable<SetTrack> tracks)
     {
         var output = new List<SetTrack>();
@@ -131,7 +165,6 @@ public static class SetTrackParser
             if (existing is null) { output.Add(track); continue; }
             foreach (var source in track.Sources) if (!existing.Sources.Contains(source)) existing.Sources.Add(source);
             if (track.End is { } end) existing.End = Math.Max(existing.End ?? existing.Start, end);
-            if (track.ProviderScore is { } score) existing.ProviderScore = Math.Max(existing.ProviderScore ?? 0, score);
             existing.AudioHits += track.AudioHits;
             if (existing.Artist.Length == 0 && track.Artist.Length > 0) existing.Artist = track.Artist;
             if (track.Evidence.Length > 0 && !existing.Evidence.Contains(track.Evidence, StringComparison.Ordinal))
@@ -141,6 +174,19 @@ public static class SetTrackParser
             }
         }
         return output.OrderBy(x => x.Start).ToList();
+    }
+
+    private static void InferTextEnds(SetSession session)
+    {
+        if (session.Duration <= 0 || session.Tracks.Count < 3) return;
+        var tracks = session.Tracks.OrderBy(x => x.Start).ToArray();
+        for (var index = 0; index < tracks.Length; index++)
+        {
+            var track = tracks[index];
+            if (track.End is not null || !(track.Sources.Contains("Description") || track.Sources.Contains("Comments"))) continue;
+            var next = index + 1 < tracks.Length ? tracks[index + 1].Start : session.Duration;
+            if (next > track.Start && next - track.Start <= 600) track.End = next;
+        }
     }
 
     private static bool Same(SetTrack a, SetTrack b)
@@ -163,6 +209,9 @@ public static class SetTrackParser
     }
     private static (string Artist, string Title) SplitName(string value)
     {
+        var credited = Regex.Match(value.Trim(), @"^(?<title>.+?),\s+by\s+(?<artist>[^,]{2,120})$", RegexOptions.IgnoreCase);
+        if (credited.Success)
+            return (credited.Groups["artist"].Value.Trim(), credited.Groups["title"].Value.Trim());
         var pieces = Separator.Split(value.Trim(), 2);
         return pieces.Length == 2 ? (pieces[0].Trim(), pieces[1].Trim()) : ("", value.Trim());
     }
@@ -186,36 +235,5 @@ public sealed class SetAnalyzer(ProcessRunner runner)
         args.AddRange(["--", url]);
         var json = await runner.CaptureJsonAsync(args, comments ? TimeSpan.FromSeconds(120) : TimeSpan.FromSeconds(75), token);
         return SetTrackParser.Parse(json, url, commentsOnly: comments);
-    }
-}
-
-public static class SetSessionStore
-{
-    internal static string? DirectoryPathOverride { get; set; }
-    private static string DirectoryPath => DirectoryPathOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MonoDrop", "sets");
-    private static string PathFor(string url) => Path.Combine(DirectoryPath, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))) + ".json");
-    public static SetSession? Load(string url)
-    {
-        try
-        {
-            var path = PathFor(url);
-            if (!File.Exists(path) || new FileInfo(path).Length > 2_000_000) return null;
-            var session = JsonSerializer.Deserialize<SetSession>(File.ReadAllText(path));
-            return session?.Url == url && session.Tracks is { Count: <= 2000 } && double.IsFinite(session.Duration) &&
-                session.Duration is >= 0 and <= 864000 && session.Tracks.All(x => x is not null && double.IsFinite(x.Start) &&
-                x.Start is >= 0 and <= 864000 && (x.End is null || double.IsFinite(x.End.Value)) &&
-                x.Title is { Length: <= 200 } && x.Artist is { Length: <= 200 } && x.Evidence is { Length: <= 500 } &&
-                x.Sources is { Count: <= 8 } && x.Sources.All(source => source is { Length: <= 30 })) ? session : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
-    }
-    public static void Save(SetSession session)
-    {
-        Directory.CreateDirectory(DirectoryPath);
-        var path = PathFor(session.Url);
-        var temp = path + ".tmp";
-        session.Updated = DateTimeOffset.UtcNow;
-        File.WriteAllText(temp, JsonSerializer.Serialize(session));
-        File.Move(temp, path, overwrite: true);
     }
 }

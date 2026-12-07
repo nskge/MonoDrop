@@ -1,8 +1,11 @@
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$project = [xml](Get-Content -LiteralPath (Join-Path $repoRoot "MonoDrop.csproj") -Raw)
+$version = [string]$project.Project.PropertyGroup.Version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid application version for release packaging." }
 $artifactRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "artifacts\portable"))
-$releaseRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "artifacts\release"))
+$releaseRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot "artifacts\release\v$version"))
 $stage = Join-Path $artifactRoot ([guid]::NewGuid().ToString("N"))
 $publish = Join-Path $stage "publish"
 $package = Join-Path $stage "package"
@@ -16,9 +19,11 @@ if (-not $stage.StartsWith($artifactRoot.TrimEnd([IO.Path]::DirectorySeparatorCh
 
 & (Join-Path $PSScriptRoot "prepare-runtime.ps1")
 if ($LASTEXITCODE -ne 0) { throw "Runtime preparation failed." }
+& (Join-Path $PSScriptRoot "build-set-recognizer.ps1")
+if ($LASTEXITCODE -ne 0) { throw "Free recognizer build failed." }
 
 New-Item -ItemType Directory -Path $publish, $package, $releaseRoot -Force | Out-Null
-dotnet publish (Join-Path $repoRoot "MonoDrop.csproj") -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $publish
+dotnet publish (Join-Path $repoRoot "MonoDrop.csproj") -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o $publish
 if ($LASTEXITCODE -ne 0) { throw "App publish failed (exit code $LASTEXITCODE)." }
 
 Get-ChildItem -LiteralPath $publish -File | Where-Object { $_.Extension -ne ".pdb" } | Copy-Item -Destination $package -Force

@@ -83,12 +83,13 @@ public sealed class DownloadManager : IDisposable
     public void Enqueue(IEnumerable<DownloadJob> jobs)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(DownloadManager));
-        foreach (var job in jobs)
+        var pending = jobs.ToArray();
+        foreach (var job in pending)
         {
             job.Options.Validate();
             SafeUrl.Parse(job.Url);
-            Jobs.Add(job);
         }
+        foreach (var job in pending) Jobs.Add(job);
         if (_pump is null || _pump.IsCompleted) _pump = PumpAsync();
     }
 
@@ -134,7 +135,8 @@ public sealed class DownloadManager : IDisposable
                 var search = spotify ? $"{job.Artist} {job.Title} official audio" : null;
                 var existingFiles = DownloadOutputResolver.Snapshot(job.Options.OutputDirectory);
                 var reportedPaths = new ConcurrentQueue<string>();
-                var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search),
+                var ffmpegDirectory = ToolLocator.Find("ffmpeg.exe") is { } ffmpegPath ? Path.GetDirectoryName(ffmpegPath) : null;
+                var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search, ffmpegDirectory),
                     line => ProcessLine(job, line, reportedPaths), cancel.Token);
                 if (exit == 0)
                     job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
