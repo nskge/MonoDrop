@@ -50,6 +50,10 @@ Check(audioArgs.Contains("--yes-playlist"), "Playlist deveria estar ativada.");
 Check(audioArgs.Contains("--embed-metadata") && audioArgs.Contains("--embed-thumbnail"), "MP3 deve incorporar tags e capa.");
 var wavArgs = (audio with { Format = "WAV" }).BuildArguments(audio.Urls[0]);
 Check(wavArgs.Contains("--embed-metadata") && !wavArgs.Contains("--embed-thumbnail"), "WAV não aceita capa incorporada pelo yt-dlp.");
+var aiffArgs = (audio with { Format = "AIFF" }).BuildArguments(audio.Urls[0]);
+Check(aiffArgs[aiffArgs.ToList().IndexOf("--audio-format") + 1] == "wav" && aiffArgs.Contains("--convert-thumbnails") &&
+    !aiffArgs.Contains("--embed-thumbnail"), "AIFF deve gerar WAV e capa para incorporação posterior.");
+Check(DownloadOutputResolver.IsMediaFile("track.aiff"), "AIFF deve ser reconhecido como mídia baixada.");
 Check((audio with { CoverArt = true }).BuildArguments(audio.Urls[0]).Contains("--write-thumbnail"), "Download de capa não ativado.");
 Check(!(audio with { Format = "FLAC", Quality = "Melhor" }).BuildArguments(audio.Urls[0]).Contains("--audio-quality"), "FLAC não deve receber bitrate.");
 var original = (audio with { Format = "Original" }).BuildArguments(audio.Urls[0]);
@@ -397,6 +401,16 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SPOTIFY_URL") is { Length:
         Check(result.State == DownloadState.Completed && result.CanOpen && result.OutputPath is { } path &&
             File.Exists(path) && new FileInfo(path).Length > 100_000,
             "Spotify metadata to matching public audio did not yield an openable file: " + result.Error + " | " + string.Join(" | ", spotifyLogs.TakeLast(8)));
+        if (spotifyFormat == "AIFF" && ToolLocator.Find("ffprobe.exe") is { } probeTool)
+        {
+            var probe = await new ProcessRunner(probeTool).CaptureJsonAsync(
+                ["-v", "error", "-show_entries", "stream=codec_type:format_tags=title,artist", "-of", "json", "-i", result.OutputPath!],
+                TimeSpan.FromSeconds(15), CancellationToken.None);
+            using var probeDoc = JsonDocument.Parse(probe);
+            Check(probeDoc.RootElement.GetProperty("streams").EnumerateArray().Any(x => x.GetProperty("codec_type").GetString() == "video") &&
+                probeDoc.RootElement.GetProperty("format").GetProperty("tags").GetProperty("title").GetString() == spotifyTrack.Title,
+                "AIFF deve conter capa e título.");
+        }
         Console.WriteLine("Live Spotify matching " + spotifyFormat + " download OK: " + spotifyTrack.Artist + " - " + spotifyTrack.Title);
     }
     finally

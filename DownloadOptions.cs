@@ -17,7 +17,7 @@ public sealed record DownloadOptions(
 {
     public const string GifFormat = "GIF";
     public static readonly string[] VideoFormats = ["Original", GifFormat, "MP4", "MKV", "WEBM"];
-    public static readonly string[] AudioFormats = ["MP3", "M4A", "AAC", "OPUS", "FLAC", "WAV", "Original"];
+    public static readonly string[] AudioFormats = ["MP3", "M4A", "AAC", "OPUS", "FLAC", "WAV", "AIFF", "Original"];
     public static readonly string[] VideoQualities = ["Melhor disponível", "2160p", "1440p", "1080p", "720p", "480p", "360p"];
     public static readonly string[] AudioQualities = ["Melhor", "320 kbps", "256 kbps", "192 kbps", "128 kbps"];
     public static readonly string[] NameStyles = ["Título", "Canal - título", "Título [ID]"];
@@ -84,10 +84,11 @@ public sealed record DownloadOptions(
             args.AddRange(["-f", "bestaudio/best"]);
             args.Add("--embed-metadata");
             if (Format is "MP3" or "M4A" or "OPUS" or "FLAC") args.Add("--embed-thumbnail");
+            if (Format == "AIFF") args.AddRange(["--write-thumbnail", "--convert-thumbnails", "jpg"]);
             if (Format != "Original")
             {
-                args.AddRange(["-x", "--audio-format", Format.ToLowerInvariant()]);
-                if (Format is not ("FLAC" or "WAV"))
+                args.AddRange(["-x", "--audio-format", Format == "AIFF" ? "wav" : Format.ToLowerInvariant()]);
+                if (Format is not ("FLAC" or "WAV" or "AIFF"))
                 {
                     args.Add("--audio-quality");
                     args.Add(Quality switch

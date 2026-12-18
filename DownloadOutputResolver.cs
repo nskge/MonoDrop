@@ -7,7 +7,7 @@ public static class DownloadOutputResolver
     private static readonly HashSet<string> MediaExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp3", ".m4a", ".aac", ".opus", ".ogg", ".flac", ".wav",
-        ".mp4", ".mkv", ".webm", ".mov", ".avi", ".gif"
+        ".mp4", ".mkv", ".webm", ".mov", ".avi", ".gif", ".aiff", ".aif"
     };
 
     public static bool IsMediaFile(string path) => MediaExtensions.Contains(Path.GetExtension(path));

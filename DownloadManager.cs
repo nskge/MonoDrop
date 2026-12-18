@@ -137,7 +137,8 @@ public sealed class DownloadManager : IDisposable
                 var existingFiles = DownloadOutputResolver.Snapshot(job.Options.OutputDirectory);
                 var reportedPaths = new ConcurrentQueue<string>();
                 var failureLines = new ConcurrentQueue<string>();
-                var ffmpegDirectory = ToolLocator.Find("ffmpeg.exe") is { } ffmpegPath ? Path.GetDirectoryName(ffmpegPath) : null;
+                var ffmpegPath = ToolLocator.Find("ffmpeg.exe");
+                var ffmpegDirectory = ffmpegPath is null ? null : Path.GetDirectoryName(ffmpegPath);
                 var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search, ffmpegDirectory),
                     line => { ProcessLine(job, line, reportedPaths); if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) failureLines.Enqueue(SafeUrl.RedactInline(line)); }, cancel.Token);
                 if (exit == 0)
@@ -152,6 +153,8 @@ public sealed class DownloadManager : IDisposable
                     if (exit == 0)
                         job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
                 }
+                if (exit == 0 && job.OutputPath is { } wavPath && job.Options.Format == "AIFF")
+                    job.OutputPath = await ConvertAiffAsync(job, wavPath, ffmpegPath ?? throw new FileNotFoundException("FFmpeg não encontrado."), cancel.Token);
                 if (exit == 0 && job.OutputPath is not null)
                 {
                     job.State = DownloadState.Completed;
@@ -182,6 +185,31 @@ public sealed class DownloadManager : IDisposable
                 _activeCancel = null;
             }
         }
+    }
+
+    private async Task<string> ConvertAiffAsync(DownloadJob job, string wavPath, string ffmpegPath, CancellationToken token)
+    {
+        if (!Path.GetExtension(wavPath).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("A conversão para AIFF não recebeu um arquivo WAV.");
+        var aiffPath = Path.ChangeExtension(wavPath, ".aiff");
+        if (File.Exists(aiffPath)) throw new IOException("Já existe um arquivo AIFF com esse nome na pasta de destino.");
+        var artworkPath = Path.ChangeExtension(wavPath, ".jpg");
+        var artwork = File.Exists(artworkPath);
+        _ = _dispatcher.BeginInvoke(() => { if (!job.IsFinished) { job.State = DownloadState.Converting; job.Progress = null; } });
+        var args = new List<string> { "-hide_banner", "-nostdin", "-n", "-i", wavPath };
+        if (artwork) args.AddRange(["-i", artworkPath]);
+        args.AddRange(["-map", "0:a:0"]);
+        if (artwork) args.AddRange(["-map", "1:v:0"]);
+        args.AddRange(["-map_metadata", "0", "-c:a", "pcm_s16be"]);
+        if (artwork) args.AddRange(["-c:v", "mjpeg", "-disposition:v:0", "attached_pic"]);
+        args.AddRange(["-metadata", "title=" + job.Title, "-metadata", "artist=" + job.Artist,
+            "-write_id3v2", "1", aiffPath]);
+        var code = await new ProcessRunner(ffmpegPath).RunLinesAsync(args,
+            line => _dispatcher.BeginInvoke(() => Log?.Invoke(SafeUrl.RedactInline(line))), token);
+        if (code != 0 || !File.Exists(aiffPath)) throw new InvalidOperationException("Falha ao converter para AIFF.");
+        File.Delete(wavPath);
+        if (artwork) File.Delete(artworkPath);
+        return aiffPath;
     }
 
     private void ProcessLine(DownloadJob job, string line, ConcurrentQueue<string> reportedPaths)

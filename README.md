@@ -65,6 +65,7 @@ MONODROP searches public YouTube and SoundCloud recordings in the background and
 
 MONODROP uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) for supported public media. For public Spotify track, album, and playlist links, it reads the public metadata and searches YouTube for matching audio. **It does not extract audio from Spotify.** Automatic matching can pick a different recording, and long playlists may be shown only in part.
 Audio downloads embed available source metadata and artwork in the file. Check title, artist, album, and genre before adding music to a DJ library: public videos may omit those fields or use a broad video category as the genre. Spotify links resolve to a public recording elsewhere, so its tags and artwork may describe that recording.
+For DJ libraries, choose **AIFF** when you want uncompressed PCM audio with embedded artwork and text tags. WAV carries text tags but does not reliably carry artwork in rekordbox. Converting a compressed source to AIFF does not restore lost detail.
 
 Private or sign-in-only content is not supported. Only save media you are allowed to access and download. Converting a low-quality source to a higher bitrate or lossless format cannot restore missing detail.
 
