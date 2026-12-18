@@ -47,6 +47,9 @@ using (var queue = new DownloadManager(new ProcessRunner("unused"), System.Windo
 var audioArgs = audio.BuildArguments(audio.Urls[0]);
 Check(audioArgs.Contains("-x") && audioArgs.Contains("mp3") && audioArgs.Contains("192K"), "Conversão de áudio incorreta.");
 Check(audioArgs.Contains("--yes-playlist"), "Playlist deveria estar ativada.");
+Check(audioArgs.Contains("--embed-metadata") && audioArgs.Contains("--embed-thumbnail"), "MP3 deve incorporar tags e capa.");
+var wavArgs = (audio with { Format = "WAV" }).BuildArguments(audio.Urls[0]);
+Check(wavArgs.Contains("--embed-metadata") && !wavArgs.Contains("--embed-thumbnail"), "WAV não aceita capa incorporada pelo yt-dlp.");
 Check((audio with { CoverArt = true }).BuildArguments(audio.Urls[0]).Contains("--write-thumbnail"), "Download de capa não ativado.");
 Check(!(audio with { Format = "FLAC", Quality = "Melhor" }).BuildArguments(audio.Urls[0]).Contains("--audio-quality"), "FLAC não deve receber bitrate.");
 var original = (audio with { Format = "Original" }).BuildArguments(audio.Urls[0]);
@@ -386,14 +389,15 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SPOTIFY_URL") is { Length:
         manager.Log += line => spotifyLogs.Add(line);
         var completed = new TaskCompletionSource<DownloadJob>(TaskCreationOptions.RunContinuationsAsynchronously);
         manager.Finished += job => completed.TrySetResult(job);
-        var options = new DownloadOptions([spotifyLiveUrl], true, "MP3", "128 kbps", spotifyRoot, "Título", false);
+        var spotifyFormat = Environment.GetEnvironmentVariable("MONODROP_LIVE_SPOTIFY_FORMAT") ?? "MP3";
+        var options = new DownloadOptions([spotifyLiveUrl], true, spotifyFormat, "128 kbps", spotifyRoot, "Título", false);
         manager.Enqueue([new DownloadJob { Url = spotifyLiveUrl, Title = spotifyTrack.Title, Artist = spotifyTrack.Artist,
             Options = options, SingleItem = true }]);
         var result = await completed.Task.WaitAsync(TimeSpan.FromMinutes(3));
         Check(result.State == DownloadState.Completed && result.CanOpen && result.OutputPath is { } path &&
             File.Exists(path) && new FileInfo(path).Length > 100_000,
             "Spotify metadata to matching public audio did not yield an openable file: " + result.Error + " | " + string.Join(" | ", spotifyLogs.TakeLast(8)));
-        Console.WriteLine("Live Spotify matching download OK: " + spotifyTrack.Artist + " - " + spotifyTrack.Title);
+        Console.WriteLine("Live Spotify matching " + spotifyFormat + " download OK: " + spotifyTrack.Artist + " - " + spotifyTrack.Title);
     }
     finally
     {
