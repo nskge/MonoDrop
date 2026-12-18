@@ -18,7 +18,7 @@ public static class DownloadOutputResolver
         {
             var root = Path.GetFullPath(outputDirectory);
             return Directory.Exists(root)
-                ? Directory.EnumerateFiles(root).Where(IsMediaFile).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                ? Directory.EnumerateFiles(root).ToHashSet(StringComparer.OrdinalIgnoreCase)
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)

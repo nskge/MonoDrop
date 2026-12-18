@@ -209,7 +209,10 @@ Directory.CreateDirectory(outputRoot);
 try
 {
     File.WriteAllText(Path.Combine(outputRoot, "previous.mp4"), "old");
+    var existingCover = Path.Combine(outputRoot, "previous.jpg");
+    File.WriteAllText(existingCover, "user artwork");
     var before = DownloadOutputResolver.Snapshot(outputRoot);
+    Check(before is not null && before.Contains(existingCover), "Capas existentes devem ser preservadas na conversão AIFF.");
     var downloaded = Path.Combine(outputRoot, "tiktok-video.mp4");
     File.WriteAllText(downloaded, "new");
     Check(DownloadOutputResolver.Resolve(outputRoot, [], before) == downloaded,

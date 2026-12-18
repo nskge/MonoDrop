@@ -154,7 +154,8 @@ public sealed class DownloadManager : IDisposable
                         job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
                 }
                 if (exit == 0 && job.OutputPath is { } wavPath && job.Options.Format == "AIFF")
-                    job.OutputPath = await ConvertAiffAsync(job, wavPath, ffmpegPath ?? throw new FileNotFoundException("FFmpeg não encontrado."), cancel.Token);
+                    job.OutputPath = await ConvertAiffAsync(job, wavPath, ffmpegPath ?? throw new FileNotFoundException("FFmpeg não encontrado."),
+                        existingFiles ?? throw new IOException("Não foi possível conferir os arquivos existentes na pasta."), cancel.Token);
                 if (exit == 0 && job.OutputPath is not null)
                 {
                     job.State = DownloadState.Completed;
@@ -187,13 +188,18 @@ public sealed class DownloadManager : IDisposable
         }
     }
 
-    private async Task<string> ConvertAiffAsync(DownloadJob job, string wavPath, string ffmpegPath, CancellationToken token)
+    private async Task<string> ConvertAiffAsync(DownloadJob job, string wavPath, string ffmpegPath,
+        IReadOnlySet<string> existingFiles, CancellationToken token)
     {
         if (!Path.GetExtension(wavPath).Equals(".wav", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("A conversão para AIFF não recebeu um arquivo WAV.");
+        if (existingFiles.Contains(wavPath))
+            throw new IOException("Já existia um WAV com esse nome. O arquivo original foi preservado; escolha outro nome ou pasta.");
         var aiffPath = Path.ChangeExtension(wavPath, ".aiff");
         if (File.Exists(aiffPath)) throw new IOException("Já existe um arquivo AIFF com esse nome na pasta de destino.");
         var artworkPath = Path.ChangeExtension(wavPath, ".jpg");
+        if (existingFiles.Contains(artworkPath))
+            throw new IOException("Já existia uma capa JPG com esse nome. O arquivo foi preservado; escolha outro nome ou pasta.");
         var artwork = File.Exists(artworkPath);
         _ = _dispatcher.BeginInvoke(() => { if (!job.IsFinished) { job.State = DownloadState.Converting; job.Progress = null; } });
         var args = new List<string> { "-hide_banner", "-nostdin", "-n", "-i", wavPath };
