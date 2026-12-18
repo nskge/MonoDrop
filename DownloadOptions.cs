@@ -72,7 +72,7 @@ public sealed record DownloadOptions(
         if (SegmentStart is { } clipStart && SegmentEnd is { } clipEnd)
         {
             static string Clock(double seconds) => TimeSpan.FromSeconds(seconds).ToString(@"hh\:mm\:ss\.fff", System.Globalization.CultureInfo.InvariantCulture);
-            args.AddRange(["--download-sections", $"*{Clock(clipStart)}-{Clock(clipEnd)}"]);
+            args.AddRange(["--download-sections", $"*{Clock(clipStart)}-{Clock(clipEnd)}", "--force-keyframes-at-cuts"]);
             var name = new string((SegmentTitle ?? "set clip").Where(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' or '.' or '(' or ')').Take(90).ToArray()).Trim(' ', '.');
             if (name.Length == 0) name = "set clip";
             var outputIndex = args.IndexOf("-o") + 1;

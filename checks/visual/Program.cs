@@ -157,7 +157,7 @@ internal static class Program
         if (((Button)window.FindName("IdentifySetButton")).Visibility != Visibility.Visible ||
             ((Border)window.FindName("PlaylistPanel")).Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Set identification action should appear only for a single media item.");
-        var setUrl = "https://www.youtube.com/watch?v=visualset";
+        var setUrl = "https://www.youtube.com/watch?v=visualset01";
         var visualSet = new SetSession { Url = setUrl, Title = "Set de verificação visual", Duration = 2400, Tracks =
         [
             new SetTrack { Start = 0, End = 180, Artist = "Artista A", Title = "Primeira música", Sources = ["Chapters", "Description"] },
@@ -166,6 +166,8 @@ internal static class Program
         ] };
         var setPanel = (SetAnalysisPanel)window.FindName("SetPanel");
         setPanel.ConfigureAsync(setUrl, "Set de verificação visual", new ProcessRunner("yt-dlp.exe")).GetAwaiter().GetResult();
+        if (((Button)setPanel.FindName("MixesDbSearchButton")).Visibility != Visibility.Visible)
+            throw new InvalidOperationException("MixesDB manual search should be available for supported set links.");
         typeof(SetAnalysisPanel).GetField("_session", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(setPanel, visualSet);
         typeof(SetAnalysisPanel).GetMethod("Refresh", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(setPanel, null);
         setPanel.Visibility = Visibility.Visible;

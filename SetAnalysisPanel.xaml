@@ -38,6 +38,7 @@
             <TextBlock x:Name="AnalysisBadge" Text="Ready" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center"/>
           </Border>
           <TextBlock x:Name="DetectedTrackCount" Text="0 tracks" Foreground="{StaticResource SecondaryBrush}" FontSize="11" HorizontalAlignment="Center" Margin="0,7,0,0"/>
+          <Button x:Name="MixesDbSearchButton" Click="OpenMixesDbSearchClicked" Style="{StaticResource OutlineButton}" Content="Search MixesDB" FontSize="10" Padding="7,3" Margin="0,7,0,0" Visibility="Collapsed"/>
         </StackPanel>
       </Grid>
     </Border>
@@ -123,6 +124,9 @@
             </ScrollViewer>
             <TextBlock x:Name="GapsText" Foreground="{StaticResource SecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,7,0,0"/>
             <Button x:Name="GapButton" Click="GapClicked" Style="{StaticResource OutlineButton}" Content="Check selected unknown section" HorizontalAlignment="Left" Padding="9,5" MinHeight="29" Margin="0,8,0,0"/>
+            <Button x:Name="TransitionButton" Click="DetectTransitionsClicked" Style="{StaticResource OutlineButton}" Content="Suggest cut points" HorizontalAlignment="Left" Padding="9,5" MinHeight="29" Margin="0,8,0,0"/>
+            <TextBlock x:Name="TransitionHint" Text="Possible changes only. Review each point before cutting." Foreground="{StaticResource SecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+            <StackPanel x:Name="TransitionRows" Margin="0,5,0,0"/>
           </StackPanel>
         </Border>
 

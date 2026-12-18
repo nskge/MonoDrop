@@ -138,11 +138,27 @@ public sealed class DownloadManager : IDisposable
                 var ffmpegDirectory = ToolLocator.Find("ffmpeg.exe") is { } ffmpegPath ? Path.GetDirectoryName(ffmpegPath) : null;
                 var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search, ffmpegDirectory),
                     line => ProcessLine(job, line, reportedPaths), cancel.Token);
+                if (spotify && exit != 0)
+                {
+                    Log?.Invoke("Tentando outra busca pública para a faixa do Spotify.");
+                    exit = await _runner.RunLinesAsync(
+                        job.Options.BuildArguments(job.Url, job.SingleItem, $"{job.Artist} - {job.Title}", ffmpegDirectory),
+                        line => ProcessLine(job, line, reportedPaths), cancel.Token);
+                }
                 if (exit == 0)
                     job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
-                job.State = exit == 0 ? DownloadState.Completed : DownloadState.Failed;
-                if (exit == 0) job.Progress = 100;
-                else job.Error = $"O yt-dlp terminou com código {exit}.";
+                if (exit == 0 && job.OutputPath is not null)
+                {
+                    job.State = DownloadState.Completed;
+                    job.Progress = 100;
+                }
+                else
+                {
+                    job.State = DownloadState.Failed;
+                    job.Error = exit == 0
+                        ? "O download terminou sem criar um arquivo de mídia. Verifique a pasta de destino e tente novamente."
+                        : $"O yt-dlp terminou com código {exit}.";
+                }
             }
             catch (OperationCanceledException)
             {

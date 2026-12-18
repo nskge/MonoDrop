@@ -27,6 +27,12 @@ $ffmpegAsset = "ffmpeg-N-129410-g7deb6639f9-win64-lgpl-shared.zip"
 $ffmpegReleaseUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$ffmpegBuildTag"
 $ffmpegChecksumsUrl = "$ffmpegReleaseUrl/checksums.sha256"
 $ffmpegChecksumsSha256 = "12562bc1a450a00acd788df0968a0c7178925c2c55f96148fef061206a7a391b"
+$denoVersion = "2.9.8"
+$denoAsset = "deno-x86_64-pc-windows-msvc.zip"
+$denoUrl = "https://github.com/denoland/deno/releases/download/v$denoVersion/$denoAsset"
+$denoSha256 = "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
+$denoLicenseUrl = "https://raw.githubusercontent.com/denoland/deno/v$denoVersion/LICENSE.md"
+$denoLicenseSha256 = "f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588"
 
 New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
 $ytDlpPath = Join-Path $cacheRoot "yt-dlp.exe"
@@ -36,6 +42,8 @@ $lgplLicensePath = Join-Path $cacheRoot "LGPL-3.0.txt"
 $gplLicensePath = Join-Path $cacheRoot "GPL-3.0.txt"
 $checksumsPath = Join-Path $cacheRoot "ffmpeg-checksums.sha256"
 $ffmpegZip = Join-Path $cacheRoot $ffmpegAsset
+$denoZip = Join-Path $cacheRoot "deno-$denoVersion-$denoAsset"
+$denoLicense = Join-Path $cacheRoot "deno-LICENSE-v$denoVersion.md"
 
 if (-not (Test-Path -LiteralPath $ytDlpPath) -or (Get-FileHash -LiteralPath $ytDlpPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ytDlpSha256) {
     Invoke-WebRequest -Uri $ytDlpUrl -OutFile $ytDlpPath -UseBasicParsing
@@ -71,6 +79,18 @@ if (-not (Test-Path -LiteralPath $ffmpegZip) -or (Get-FileHash -LiteralPath $ffm
 }
 if ((Get-FileHash -LiteralPath $ffmpegZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ffmpegSha256) {
     throw "FFmpeg package SHA-256 verification failed; the package was rejected."
+}
+if (-not (Test-Path -LiteralPath $denoZip) -or (Get-FileHash -LiteralPath $denoZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $denoSha256) {
+    Invoke-WebRequest -Uri $denoUrl -OutFile $denoZip -UseBasicParsing
+}
+if ((Get-FileHash -LiteralPath $denoZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $denoSha256) {
+    throw "Deno SHA-256 verification failed; the executable was rejected."
+}
+if (-not (Test-Path -LiteralPath $denoLicense) -or (Get-FileHash -LiteralPath $denoLicense -Algorithm SHA256).Hash.ToLowerInvariant() -ne $denoLicenseSha256) {
+    Invoke-WebRequest -Uri $denoLicenseUrl -OutFile $denoLicense -UseBasicParsing
+}
+if ((Get-FileHash -LiteralPath $denoLicense -Algorithm SHA256).Hash.ToLowerInvariant() -ne $denoLicenseSha256) {
+    throw "Deno license hash verification failed."
 }
 
 # Remove only the explicitly scoped generated tool staging directory.
@@ -112,6 +132,24 @@ try {
     }
 }
 finally { $archive.Dispose() }
+$denoArchive = [IO.Compression.ZipFile]::OpenRead($denoZip)
+try {
+    if ($denoArchive.Entries.Count -ne 1 -or $denoArchive.Entries[0].FullName -cne "deno.exe" -or
+        $denoArchive.Entries[0].Length -gt 120MB) { throw "The Deno archive contains unexpected files." }
+    $inputStream = $denoArchive.Entries[0].Open()
+    try {
+        $outputStream = [IO.File]::Open((Join-Path $toolRoot "deno.exe"), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $inputStream.CopyTo($outputStream) }
+        finally { $outputStream.Dispose() }
+    }
+    finally { $inputStream.Dispose() }
+}
+finally { $denoArchive.Dispose() }
+Copy-Item -LiteralPath $denoLicense -Destination (Join-Path $toolRoot "licenses\deno-LICENSE.md") -Force
+$denoOutput = & (Join-Path $toolRoot "deno.exe") --version
+if ($LASTEXITCODE -ne 0 -or $denoOutput[0] -notmatch "^deno $([Regex]::Escape($denoVersion)) ") {
+    throw "The bundled Deno runtime did not pass its version check."
+}
 
 $previousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
@@ -141,6 +179,12 @@ SHA-256: $ffmpegSha256
 The exact license identification printed by the bundled ffmpeg.exe is in licenses/ffmpeg-license-output.txt.
 The LGPL v3 and GPL v3 license texts are in licenses/LGPL-3.0.txt and licenses/GPL-3.0.txt.
 The build's source and dependency references are published by FFmpeg-Builds in the pinned release.
+
+Deno $denoVersion
+Source/release: https://github.com/denoland/deno/releases/tag/v$denoVersion
+Artifact: $denoAsset
+SHA-256: $denoSha256
+MIT license: licenses/deno-LICENSE.md
 "@, [Text.UTF8Encoding]::new($false))
 
 Write-Host "Verified runtime staged in artifacts\runtime\tools. Executables are not added to Git."

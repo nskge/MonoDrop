@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 using MonoDrop;
 
@@ -52,6 +55,7 @@ Check(!original.Contains("-x") && !original.Contains("--audio-quality"), "Format
 var setClip = audio with { Playlist = false, SegmentStart = 62, SegmentEnd = 153, SegmentTitle = "Artist/Track: Test" };
 var clipArgs = setClip.BuildArguments(setClip.Urls[0], singleItem: true, ffmpegDirectory: @"C:\media-tools");
 Check(clipArgs.Contains("--download-sections") && clipArgs.Contains("*00:01:02.000-00:02:33.000") &&
+    clipArgs.Contains("--force-keyframes-at-cuts") &&
     clipArgs.Contains("--no-playlist") && clipArgs[clipArgs.ToList().IndexOf("-o") + 1].StartsWith("ArtistTrack Test [set 62-153]") &&
     clipArgs[clipArgs.ToList().IndexOf("--ffmpeg-location") + 1] == @"C:\media-tools",
     "A fila deve pedir apenas o trecho validado e gerar um nome seguro.");
@@ -298,6 +302,8 @@ Check(SetFreeRecognition.TryTrack(secondHit.RootElement, 3849, out var hit2), "S
 var consolidated = SetFreeRecognition.Consolidate([hit1, hit2]);
 Check(consolidated.Count == 1 && consolidated[0].AudioHits == 2 && consolidated[0].Sources.Contains("Shazam audio"),
     "Repeated audio recognition should confirm one track.");
+Check(hit1.AudioHits == 1 && hit2.AudioHits == 1,
+    "Consolidating streamed recognition must not change tracks already displayed.");
 using var wrongMix = JsonDocument.Parse("""{"type":"track","position":575,"start":575,"artist":"Various Artists","title":"Continuous DJ Mix","matches":3}""");
 Check(!SetFreeRecognition.TryTrack(wrongMix.RootElement, 3849, out _), "Whole-mix false positive accepted as a song.");
 Check(SetRecordingLookup.Score(hit1, "Delta 9 & DJ Dave - Breaking the Sound (Official Audio)", 278) > 2 &&
@@ -310,6 +316,41 @@ Check(SetFreeRecognition.TryTrack(linkedHit.RootElement, 3849, out var linked) &
 var noTrackSet = SetTrackParser.Parse("""{"title":"TokyoGabber Radio #004 Egomania vs Kamikaze","duration":3849,"description":"Evil mixxxxxxxxxxxx","chapters":[]}""",
     "https://youtu.be/HqvsiiS-edY");
 Check(noTrackSet.Tracks.Count == 0, "The reported set should proceed to audio recognition.");
+var wikiPage = "== File details ==\n{{Player|https://youtu.be/ViNSjYircPs}}\n== Tracklist ==\n" +
+    "<list>\n# [0:00:41] Aphex Twin - First Track\n# [0:06:21] Artist B - Next Track\n" +
+    "# [87] Artist C - Approximate Minute\n# [0:10:00] ? Artist - ID\n</list>\n== Notes ==\n[0:15:00] Unrelated - Note";
+var pageReads = 0;
+using var wikiClient = new HttpClient(new StubHandler(uri =>
+{
+    Check(uri.Host == "www.mixesdb.com" && uri.Scheme == "https", "MixesDB lookup left the fixed host.");
+    if (uri.Query.Contains("list=search", StringComparison.Ordinal))
+    {
+        Check(uri.Query.Contains("ViNSjYircPs", StringComparison.Ordinal) && !uri.Query.Contains("si%3D", StringComparison.Ordinal),
+            "MixesDB search should send only the media ID, without tracking parameters.");
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"query\":{\"search\":[{\"pageid\":42,\"title\":\"2017-06-04 - Aphex Twin\"}]}}") };
+    }
+    pageReads++;
+    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { parse = new { wikitext = wikiPage } })) };
+}));
+var wikiResult = await new MixesDbLookup(wikiClient).FindAsync("https://youtu.be/ViNSjYircPs?si=private", 1200, CancellationToken.None);
+Check(!wikiResult.Unavailable && pageReads == 1 && wikiResult.Tracks.Count == 2 &&
+    wikiResult.Tracks[0].Start == 41 && wikiResult.Tracks[0].Sources.Contains("MixesDB") &&
+    wikiResult.Tracks[0].ReferenceUrl?.StartsWith("https://www.mixesdb.com/w/", StringComparison.Ordinal) == true &&
+    wikiResult.Tracks[0].Confidence == "Low" && wikiResult.Tracks.All(x => x.End is null),
+    "Verified MixesDB cue list should preserve source without inventing clip boundaries or confidence.");
+var liveWiki = await new MixesDbLookup(wikiClient).FindAsync("https://www.youtube.com/live/ViNSjYircPs", 1200, CancellationToken.None);
+Check(liveWiki.Tracks.Count == 2, "A YouTube live URL should match the same MixesDB player ID.");
+wikiPage = wikiPage.Replace("{{Player|https://youtu.be/ViNSjYircPs}}",
+    "{{Player|mode=multi\n|https://youtu.be/ViNSjYircPs\n|https://soundcloud.com/artist/set}}", StringComparison.Ordinal);
+var multiWiki = await new MixesDbLookup(wikiClient).FindAsync("https://www.youtube.com/shorts/ViNSjYircPs", 1200, CancellationToken.None);
+Check(multiWiki.Tracks.Count == 2, "A multi-player MixesDB template should match a YouTube shorts URL.");
+wikiPage = wikiPage.Replace("|https://youtu.be/ViNSjYircPs\n",
+    "|https://youtu.be/qgG5-C0K0rk\n", StringComparison.Ordinal) + "\nNote: https://youtu.be/ViNSjYircPs";
+var mismatched = await new MixesDbLookup(wikiClient).FindAsync("https://youtu.be/ViNSjYircPs", 1200, CancellationToken.None);
+Check(mismatched.Tracks.Count == 0, "A video ID mentioned only in notes must not authorize the MixesDB tracklist.");
+using var blockedClient = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)));
+var blocked = await new MixesDbLookup(blockedClient).FindAsync("https://youtu.be/ViNSjYircPs", 1200, CancellationToken.None);
+Check(blocked.Unavailable && blocked.Tracks.Count == 0, "A blocked MixesDB API must not fail the whole set analysis.");
 if (Environment.GetEnvironmentVariable("MONODROP_COMMENT_JSON") is { Length: > 0 } commentFixture)
 {
     var actualComments = SetTrackParser.Parse(File.ReadAllText(commentFixture), "https://youtu.be/HqvsiiS-edY", commentsOnly: true);
@@ -328,6 +369,38 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SET_URL") is { Length: > 0
     Check(liveSet.Title.Length > 0 && liveSet.Duration > 0, "Live set metadata extraction failed.");
     Console.WriteLine($"Live metadata OK: {liveSet.Title}; {liveSet.Duration:0}s; {liveSet.Tracks.Count} detected tracks");
 }
+if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SPOTIFY_URL") is { Length: > 0 } spotifyLiveUrl &&
+    ToolLocator.Find("yt-dlp.exe") is { } spotifyTool)
+{
+    using var spotifyCancel = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    var spotifyTrack = await SpotifySource.AnalyzeAsync(spotifyLiveUrl, spotifyCancel.Token);
+    Check(spotifyTrack.Title.Length > 0 && spotifyTrack.Artist.Length > 0 && spotifyTrack.Platform == "Spotify",
+        "Live Spotify metadata was not parsed.");
+    var spotifyRoot = Path.Combine(Path.GetTempPath(), "monodrop-live-spotify-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(spotifyRoot);
+    try
+    {
+        using var manager = new DownloadManager(new ProcessRunner(spotifyTool), System.Windows.Threading.Dispatcher.CurrentDispatcher);
+        var completed = new TaskCompletionSource<DownloadJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.Finished += job => completed.TrySetResult(job);
+        var options = new DownloadOptions([spotifyLiveUrl], true, "MP3", "128 kbps", spotifyRoot, "Título", false);
+        manager.Enqueue([new DownloadJob { Url = spotifyLiveUrl, Title = spotifyTrack.Title, Artist = spotifyTrack.Artist,
+            Options = options, SingleItem = true }]);
+        var result = await completed.Task.WaitAsync(TimeSpan.FromMinutes(3));
+        Check(result.State == DownloadState.Completed && result.CanOpen && result.OutputPath is { } path &&
+            File.Exists(path) && new FileInfo(path).Length > 100_000,
+            "Spotify metadata to matching public audio did not yield an openable file: " + result.Error);
+        Console.WriteLine("Live Spotify matching download OK: " + spotifyTrack.Artist + " - " + spotifyTrack.Title);
+    }
+    finally
+    {
+        var resolved = Path.GetFullPath(spotifyRoot);
+        var tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (resolved.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(resolved).StartsWith("monodrop-live-spotify-", StringComparison.Ordinal) && Directory.Exists(resolved))
+            Directory.Delete(resolved, recursive: true);
+    }
+}
 if (Environment.GetEnvironmentVariable("MONODROP_LIVE_CLIP_URL") is { Length: > 0 } clipUrl && ToolLocator.Find("yt-dlp.exe") is { } clipTool)
 {
     var clipRoot = Path.Combine(Path.GetTempPath(), "monodrop-live-clip-" + Guid.NewGuid().ToString("N"));
@@ -344,9 +417,25 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_CLIP_URL") is { Length: > 
         var result = await completed.Task.WaitAsync(TimeSpan.FromMinutes(2));
         Check(result.State == DownloadState.Completed && result.OutputPath is { } output && File.Exists(output),
             "Marked segment did not finish through the download queue: " + result.Error);
+        if (ToolLocator.Find("ffprobe.exe") is { } ffprobe)
+        {
+            var probe = await new ProcessRunner(ffprobe).CaptureJsonAsync(
+                ["-v", "error", "-show_entries", "format=duration", "-of", "json", "-i", result.OutputPath!],
+                TimeSpan.FromSeconds(15), CancellationToken.None);
+            using var probeDoc = JsonDocument.Parse(probe);
+            var seconds = double.Parse(probeDoc.RootElement.GetProperty("format").GetProperty("duration").GetString()!, CultureInfo.InvariantCulture);
+            Check(seconds is >= 11.8 and <= 12.2, "Marked segment did not match the requested 12-second duration.");
+        }
         Console.WriteLine("Live marked segment OK: " + Path.GetFileName(result.OutputPath));
     }
-    finally { if (Directory.Exists(clipRoot)) Directory.Delete(clipRoot, recursive: true); }
+    finally
+    {
+        var resolved = Path.GetFullPath(clipRoot);
+        var tempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (resolved.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(resolved).StartsWith("monodrop-live-clip-", StringComparison.Ordinal) && Directory.Exists(resolved))
+            Directory.Delete(resolved, recursive: true);
+    }
 }
 if (Environment.GetEnvironmentVariable("MONODROP_LIVE_RECORDING") == "1" && ToolLocator.Find("yt-dlp.exe") is { } searchTool)
 {
@@ -360,3 +449,9 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_RECORDING") == "1" && Tool
 }
 
 Console.WriteLine("Checks OK: downloads, playlists, set tracklists, audio response, translations, settings, and cancellation");
+
+sealed class StubHandler(Func<Uri, HttpResponseMessage> reply) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(reply(request.RequestUri!));
+}

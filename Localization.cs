@@ -196,7 +196,17 @@ public static class Localization
         ["Editar faixa / marcar trecho"] = "Edit track / mark clip", ["Trecho manual"] = "Manual clip",
         ["Hora inicial"] = "Start time", ["Análise concluída"] = "Analysis complete",
         ["Revisão necessária"] = "Review needed", ["Análise incompleta"] = "Analysis incomplete",
-        ["O serviço de reconhecimento de áudio atingiu o limite de requisições. Tente novamente mais tarde."] = "Audio recognition service is rate limited. Try again later."
+        ["O serviço de reconhecimento de áudio atingiu o limite de requisições. Tente novamente mais tarde."] = "Audio recognition service is rate limited. Try again later.",
+        ["MixesDB indisponível; as outras fontes foram verificadas."] = "MixesDB is unavailable; other sources were still checked.",
+        ["Pesquisar no MixesDB"] = "Search MixesDB",
+        ["Sugerir pontos de corte"] = "Suggest cut points",
+        ["Possíveis mudanças apenas. Revise cada ponto antes de cortar."] = "Possible changes only. Review each point before cutting.",
+        ["Verificando o áudio local para sugerir cortes..."] = "Checking local audio for possible cut points...",
+        ["Nenhum ponto de corte claro encontrado. Você ainda pode marcá-los manualmente."] = "No clear cut points found. You can still mark them manually.",
+        ["{0} possíveis pontos de corte para revisar"] = "{0} possible cut points to review",
+        ["Silêncio breve"] = "Brief silence", ["Mudança de som"] = "Sound change",
+        ["Marcar início do recorte"] = "Mark clip start", ["Marcar fim do recorte"] = "Mark clip end",
+        ["Descartar"] = "Dismiss", ["Possível ponto de corte"] = "Possible cut point"
     };
 
     private static readonly Dictionary<string, string> EnglishToPortuguese = PortugueseToEnglish

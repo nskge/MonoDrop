@@ -1,0 +1,22 @@
+{
+  "reference_note": "The Aphex Twin entries are an external, partial timestamped reference. Unmatched app output needs human review; it is not automatically a false positive.",
+  "sets": [
+    {
+      "name": "Aphex Twin at Forbidden Fruit 2017",
+      "url": "https://youtu.be/ViNSjYircPs",
+      "reference": "https://www.mixesdb.com/w/2017-06-04_-_Aphex_Twin_%40_Forbidden_Fruit%2C_Dublin",
+      "expected_partial": [
+        { "time": 41, "artist": "Aphex Twin", "title": "1st 44" },
+        { "time": 381, "artist": "Psychick Warriors Ov Gaia", "title": "Linkage" },
+        { "time": 436, "artist": "user48736353001", "title": "14 Floating∞" },
+        { "time": 748, "artist": "Black Rain & Shapednoise", "title": "Autonomous Lethality" }
+      ]
+    },
+    {
+      "name": "User-reported set without verified tracklist",
+      "url": "https://youtu.be/qgG5-C0K0rk",
+      "reference": null,
+      "expected_partial": []
+    }
+  ]
+}

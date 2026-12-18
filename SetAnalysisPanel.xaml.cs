@@ -23,6 +23,9 @@ public partial class SetAnalysisPanel : UserControl
     private Task? _previewTask;
     private Task? _lookupTask;
     private Task? _autoLookupTask;
+    private Task? _transitionTask;
+    private CancellationTokenSource? _transitionCancel;
+    private List<SetTransition> _transitions = [];
     private SetRecordingCandidate? _recording;
     private double _previewAt;
     private bool _previewIsRecording;
@@ -45,7 +48,7 @@ public partial class SetAnalysisPanel : UserControl
     private CancellationTokenSource? _work;
     private Task? _runningTask;
 
-    public bool IsRunning => _work is not null || _previewTask is { IsCompleted: false } ||
+    public bool IsRunning => _work is not null || _transitionTask is { IsCompleted: false } || _previewTask is { IsCompleted: false } ||
         _lookupTask is { IsCompleted: false } || _autoLookupTask is { IsCompleted: false };
     public event Action<string, string, double, double>? DownloadSegmentRequested;
     public event Action<SetRecordingCandidate>? DownloadRecordingRequested;
@@ -54,7 +57,7 @@ public partial class SetAnalysisPanel : UserControl
     public event Action? BackRequested;
 
     public ImageSource? Artwork { get => SetArtwork.Source; set => SetArtwork.Source = value; }
-    public void RefreshLanguage() => Refresh();
+    public void RefreshLanguage() { Refresh(); RenderTransitions(); }
 
     private void PanelSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -75,6 +78,13 @@ public partial class SetAnalysisPanel : UserControl
 
     private void BackToMediaClicked(object sender, RoutedEventArgs e) => BackRequested?.Invoke();
 
+    private void OpenMixesDbSearchClicked(object sender, RoutedEventArgs e)
+    {
+        if (_url.Length == 0 || MixesDbLookup.SearchPageUrl(_url) is not { } url) return;
+        try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); }
+        catch (Exception ex) { StatusText.Text = SafeUrl.RedactInline(ex.Message); }
+    }
+
     public SetAnalysisPanel()
     {
         InitializeComponent();
@@ -93,6 +103,8 @@ public partial class SetAnalysisPanel : UserControl
         _analyzer = new SetAnalyzer(runner);
         _runner = runner;
         _session = new SetSession { Url = _url, Title = title, Duration = duration is > 0 and <= 14400 ? duration.Value : 0 };
+        _transitions.Clear(); RenderTransitions();
+        MixesDbSearchButton.Visibility = MixesDbLookup.SearchPageUrl(_url) is null ? Visibility.Collapsed : Visibility.Visible;
         _initialMetadata = initialMetadata;
         TrackSearchBox.Text = "";
         AnalysisBadge.Text = Localization.Translate("Ready");
@@ -105,7 +117,8 @@ public partial class SetAnalysisPanel : UserControl
 
     public Task StartAsync(bool force = false)
     {
-        if (_analyzer is null || _work is not null || _previewTask is { IsCompleted: false } || _lookupTask is { IsCompleted: false }) return Task.CompletedTask;
+        if (_analyzer is null || _work is not null || _transitionTask is { IsCompleted: false } ||
+            _previewTask is { IsCompleted: false } || _lookupTask is { IsCompleted: false }) return Task.CompletedTask;
         if (!force && _session.Tracks.Count > 0 && _session.AudioAnalyzed)
         {
             StatusText.Text = Localization.Translate("Tracklist already analyzed in this session. Use Analyze tracks again to refresh.");
@@ -115,13 +128,13 @@ public partial class SetAnalysisPanel : UserControl
         _runningTask = RunAsync(async token =>
         {
             var warnings = new List<string>();
+            var mixesUnavailable = false;
             StatusText.Text = Localization.Translate("Reading video chapters and description...");
             var metadataTask = !force && _initialMetadata is { } cachedMetadata
                 ? Task.FromResult(cachedMetadata) : _analyzer.AnalyzeAsync(_url, false, token);
             var commentsTask = _analyzer.AnalyzeAsync(_url, true, token);
+            var mixesTask = new MixesDbLookup().FindAsync(_url, _session.Duration, token);
             Task<SetRecognitionResult>? audioTask = null;
-            if (_session.Duration > 0)
-                audioTask = ScanAudioAsync(null, null, token);
             try
             {
                 var metadata = await metadataTask;
@@ -133,7 +146,7 @@ public partial class SetAnalysisPanel : UserControl
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { warnings.Add(SafeUrl.RedactInline(ex.Message)); }
 
-            if (audioTask is null && _session.Duration > 0)
+            if (_session.Duration > 0)
                 audioTask = ScanAudioAsync(null, null, token);
             StatusText.Text = Localization.Translate("Checking timestamped comments...");
             try
@@ -145,6 +158,17 @@ public partial class SetAnalysisPanel : UserControl
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception) { warnings.Add(Localization.Translate("Comments unavailable.")); }
+
+            try
+            {
+                var mixes = await mixesTask;
+                mixesUnavailable = mixes.Unavailable;
+                _session.Tracks = Reconcile(_session.Tracks.Concat(mixes.Tracks.Where(track =>
+                    _session.Duration <= 0 || track.Start < _session.Duration)));
+                Refresh();
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { mixesUnavailable = true; }
 
             BeginAutomaticLookups();
 
@@ -172,7 +196,7 @@ public partial class SetAnalysisPanel : UserControl
                         : SafeUrl.RedactInline(ex.Message));
                 }
                 var gaps = audioServiceUnavailable ? [] : Gaps().Where(x => x.End - x.Start >= 45)
-                    .OrderByDescending(x => x.End - x.Start).Take(3).ToArray();
+                    .OrderByDescending(x => x.End - x.Start).Take(2).ToArray();
                 foreach (var gap in gaps)
                 {
                     token.ThrowIfCancellationRequested();
@@ -203,6 +227,8 @@ public partial class SetAnalysisPanel : UserControl
                     (_session.Duration <= 0 ? " · " + Localization.Translate("Duration unavailable; audio recognition could not run.") : "");
             else if (_session.Duration > 0)
                 StatusText.Text = Localization.Format("{0} tracks found · {1}", _session.Tracks.Count, _session.CoverageText);
+            if (mixesUnavailable && warnings.Count < 2)
+                warnings.Add(Localization.Translate("MixesDB is unavailable; other sources were still checked."));
             if (warnings.Count > 0) StatusText.Text += " · " + string.Join(" · ", warnings.Take(2));
             BeginAutomaticLookups(_session.Tracks.Where(x => !x.LookupCompleted));
         });
@@ -220,10 +246,12 @@ public partial class SetAnalysisPanel : UserControl
             throw new InvalidOperationException(Localization.Translate("Audio recognition supports sets up to 4 hours."));
         var recognizer = new SetFreeRecognition(executable);
         var generation = ++_scanGeneration;
+        var streamedHits = 0;
+        var knownSpans = start is null && end is null ? KnownSpansForScan() : null;
         SetRecognitionResult result;
         try
         {
-            result = await recognizer.ScanAsync(_url, _session.Duration, _workdir, ytDlp, ffmpeg, start, end,
+            result = await recognizer.ScanAsync(_url, _session.Duration, _workdir, ytDlp, ffmpeg, start, end, knownSpans,
                 (done, total, stage) => Dispatcher.BeginInvoke(() =>
                 {
                     if (token.IsCancellationRequested || generation != _scanGeneration) return;
@@ -234,11 +262,20 @@ public partial class SetAnalysisPanel : UserControl
                         _ when total > 0 => Localization.Format("Recognizing audio: {0} of {1} samples", done, total),
                         _ => Localization.Translate("Recognizing audio...")
                     };
-                }), token);
+                }), track =>
+                {
+                    if (token.IsCancellationRequested || Dispatcher.HasShutdownStarted) return;
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (token.IsCancellationRequested || generation != _scanGeneration) return;
+                        var previousCount = _session.Tracks.Count;
+                        _session.Tracks = Reconcile(_session.Tracks.Append(track));
+                        if (_session.Tracks.Count != previousCount || ++streamedHits % 4 == 0) Refresh();
+                    });
+                }, token);
         }
         finally { ++_scanGeneration; }
         token.ThrowIfCancellationRequested();
-        _session.Tracks = Reconcile(_session.Tracks.Concat(result.Tracks));
         Refresh();
         return result;
     }
@@ -267,7 +304,7 @@ public partial class SetAnalysisPanel : UserControl
         }
     }
 
-    public void Cancel() => _work?.Cancel();
+    public void Cancel() { _work?.Cancel(); _transitionCancel?.Cancel(); }
     public async Task StopAsync()
     {
         Cancel();
@@ -276,6 +313,8 @@ public partial class SetAnalysisPanel : UserControl
         _autoLookupCancel?.Cancel();
         if (_runningTask is { } task)
             try { await task; } catch (OperationCanceledException) { }
+        if (_transitionTask is { } transitions)
+            try { await transitions; } catch (OperationCanceledException) { }
         if (_previewTask is { } preview)
             try { await preview; } catch (OperationCanceledException) { }
         if (_lookupTask is { } lookup)
@@ -524,7 +563,9 @@ public partial class SetAnalysisPanel : UserControl
         {
             if (!track.ManuallyEdited && result.Any(x => x.ManuallyEdited && Math.Abs(x.Start - track.Start) <= 15)) continue;
             var existing = result.FirstOrDefault(x => !x.ManuallyEdited && !track.ManuallyEdited &&
-                (Math.Abs(x.Start - track.Start) <= (x.Sources.Contains("Shazam audio") || track.Sources.Contains("Shazam audio") ? 90 : 15) ||
+                (Math.Abs(x.Start - track.Start) <= (x.Sources.Contains("MixesDB") || track.Sources.Contains("MixesDB") ? 25 :
+                    x.Sources.Contains("Shazam audio") || track.Sources.Contains("Shazam audio") ? 90 : 15) ||
+                 !x.Sources.Contains("MixesDB") && !track.Sources.Contains("MixesDB") &&
                  x.Sources.Contains("Shazam audio") && Math.Abs((x.End ?? x.Start) - track.Start) <= 90) &&
                 string.Equals(x.Title.Trim(), track.Title.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 (string.IsNullOrWhiteSpace(x.Artist) || string.IsNullOrWhiteSpace(track.Artist) || string.Equals(x.Artist.Trim(), track.Artist.Trim(), StringComparison.OrdinalIgnoreCase)));
@@ -556,6 +597,7 @@ public partial class SetAnalysisPanel : UserControl
     private void Refresh()
     {
         SetTitle.Text = _session.Title;
+        TransitionButton.IsEnabled = _session.Duration >= 30 && _work is null && _transitionTask is not { IsCompleted: false };
         DetectedTrackCount.Text = Localization.Format("{0} tracks", _session.Tracks.Count);
         RefreshDownloadChoices();
         var selected = TracksList.SelectedItem as SetTrack;
@@ -598,6 +640,102 @@ public partial class SetAnalysisPanel : UserControl
             position = Math.Max(position, end);
         }
         if (position < _session.Duration) AddBar(position, _session.Duration, null, ordered.Length);
+    }
+
+    private async void DetectTransitionsClicked(object sender, RoutedEventArgs e)
+    {
+        if (_work is not null || _transitionTask is { IsCompleted: false } || _session.Duration < 30) return;
+        var task = DetectTransitionsCoreAsync();
+        _transitionTask = task;
+        await task;
+    }
+
+    private async Task DetectTransitionsCoreAsync()
+    {
+        var executable = ToolLocator.Find("set-recognizer.exe");
+        var ytDlp = ToolLocator.Find("yt-dlp.exe");
+        var ffmpeg = ToolLocator.Find("ffmpeg.exe");
+        if (executable is null || ytDlp is null || ffmpeg is null)
+        { StatusText.Text = Localization.Translate("Free audio recognizer or media tools are missing. Text results are still available."); return; }
+        using var cancel = new CancellationTokenSource();
+        _transitionCancel = cancel;
+        TransitionButton.IsEnabled = RefreshButton.IsEnabled = GapButton.IsEnabled = false;
+        CancelButton.IsEnabled = true; CancelButton.Visibility = Visibility.Visible;
+        AnalysisProgress.Visibility = Visibility.Visible;
+        StatusText.Text = Localization.Translate("Checking local audio for possible cut points...");
+        try
+        {
+            var scan = new SetFreeRecognition(executable).FindTransitionsAsync(_url, _session.Duration,
+                _workdir, ytDlp, ffmpeg, cancel.Token);
+            _transitions = (await scan).ToList();
+            RenderTransitions();
+            StatusText.Text = _transitions.Count == 0 ? Localization.Translate("No clear cut points found. You can still mark them manually.") :
+                Localization.Format("{0} possible cut points to review", _transitions.Count);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        { StatusText.Text = Localization.Translate("Canceled"); }
+        catch (Exception ex)
+        { StatusText.Text = SafeUrl.RedactInline(ex.Message); }
+        finally
+        {
+            _transitionTask = null; _transitionCancel = null;
+            TransitionButton.IsEnabled = RefreshButton.IsEnabled = GapButton.IsEnabled = true;
+            CancelButton.IsEnabled = false; CancelButton.Visibility = Visibility.Collapsed;
+            AnalysisProgress.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RenderTransitions()
+    {
+        if (TransitionRows is null || TransitionHint is null) return;
+        TransitionRows.Children.Clear();
+        TransitionHint.Visibility = _transitions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var candidate in _transitions)
+        {
+            var row = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var time = TimeSpan.FromSeconds(candidate.Time).ToString(@"h\:mm\:ss");
+            var reason = candidate.Reason == "brief-silence" ? "Brief silence" : "Sound change";
+            row.Children.Add(new TextBlock { Text = time + " · " + Localization.Translate(reason),
+                Foreground = (Brush)FindResource("SecondaryBrush"), FontSize = 10, MinWidth = 110,
+                VerticalAlignment = VerticalAlignment.Center });
+            foreach (var (label, target) in new[] { ("Mark clip start", ClipStart), ("Mark clip end", ClipEnd) })
+            {
+                var button = new Button { Content = Localization.Translate(label), Style = (Style)FindResource("OutlineButton"),
+                    Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 4, 0), FontSize = 10 };
+                button.Click += (_, _) =>
+                {
+                    target.Text = time;
+                    TracksList.SelectedItem = null;
+                    _selectedTrack = null;
+                    _selectedTime = candidate.Time;
+                    SelectedTrackName.Text = Localization.Translate("Choose a track to see its details.");
+                    SelectedTrackDetails.Visibility = Visibility.Visible;
+                    TimelineSelectionText.Text = time + " · " + Localization.Translate("Possible cut point");
+                    RenderTimeline();
+                };
+                row.Children.Add(button);
+            }
+            var dismiss = new Button { Content = Localization.Translate("Dismiss"), Style = (Style)FindResource("OutlineButton"),
+                Padding = new Thickness(6, 3, 6, 3), FontSize = 10 };
+            dismiss.Click += (_, _) => { _transitions.Remove(candidate); RenderTransitions(); };
+            row.Children.Add(dismiss);
+            TransitionRows.Children.Add(row);
+        }
+    }
+
+    private List<(double Start, double End)> KnownSpansForScan()
+    {
+        var tracks = _session.Tracks.Where(x => x.Sources.Any(source => source is "Chapters" or "Description" or "Comments" or "MixesDB"))
+            .OrderBy(x => x.Start).Take(80).ToArray();
+        var spans = new List<(double Start, double End)>();
+        for (var index = 0; index < tracks.Length; index++)
+        {
+            var track = tracks[index];
+            var next = index + 1 < tracks.Length ? tracks[index + 1].Start : _session.Duration;
+            var end = Math.Min(_session.Duration, Math.Min(track.End ?? track.Start + 180, next));
+            if (end - track.Start >= 12) spans.Add((track.Start, end));
+        }
+        return spans;
     }
 
     private List<(double Start, double End)> KnownSpans()

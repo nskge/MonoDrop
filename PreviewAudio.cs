@@ -33,7 +33,7 @@ public static class PreviewAudio
                 static string Clock(double seconds) => TimeSpan.FromSeconds(seconds).ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
                 var exit = await new ProcessRunner(ytDlp).RunLinesAsync(
                     ["--ignore-config", "--no-plugin-dirs", "--no-playlist", "--quiet", "--no-warnings",
-                        "--download-sections", $"*{Clock(at)}-{Clock(end)}",
+                        "--download-sections", $"*{Clock(at)}-{Clock(end)}", "--force-keyframes-at-cuts",
                         "--ffmpeg-location", Path.GetDirectoryName(ffmpeg)!, "-f", "worstaudio/bestaudio",
                         "-P", workdir, "-o", sourceName + ".%(ext)s", "--", uri.AbsoluteUri], _ => { }, timeout.Token);
                 if (exit != 0) throw new InvalidDataException("Could not fetch the short preview.");

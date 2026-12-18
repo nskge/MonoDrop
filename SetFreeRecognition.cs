@@ -5,13 +5,55 @@ using System.Text.Json;
 namespace MonoDrop;
 
 public sealed record SetRecognitionResult(List<SetTrack> Tracks, int FailedSamples, bool RateLimited);
+public sealed record SetTransition(double Time, double Strength, string Reason);
 
 public sealed class SetFreeRecognition(string executable)
 {
     private readonly ProcessRunner _runner = new(executable);
 
+    public async Task<IReadOnlyList<SetTransition>> FindTransitionsAsync(string url, double duration, string workdir,
+        string ytDlp, string ffmpeg, CancellationToken token)
+    {
+        var uri = SafeUrl.Parse(url);
+        await SafeUrl.EnsurePublicHostAsync(uri, token);
+        if (duration is < 30 or > 14400 || !double.IsFinite(duration)) return [];
+        var suggestions = new List<SetTransition>();
+        string? error = null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(150));
+        var args = new[] { "--transitions-only", "--url", uri.AbsoluteUri, "--workdir", workdir, "--duration",
+            ((int)duration).ToString(CultureInfo.InvariantCulture), "--yt-dlp", ytDlp, "--ffmpeg", ffmpeg };
+        var exit = await _runner.RunLinesAsync(args, line =>
+        {
+            if (line.Length > 8192 || !line.StartsWith('{')) return;
+            try
+            {
+                using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 8 });
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("type", out var kind)) return;
+                if (kind.GetString() == "error" && root.TryGetProperty("message", out var message))
+                    error = message.GetString();
+                if (kind.GetString() != "transition" || suggestions.Count >= 24 ||
+                    !root.TryGetProperty("time", out var at) || !at.TryGetDouble(out var seconds) ||
+                    !root.TryGetProperty("strength", out var value) || !value.TryGetDouble(out var strength) ||
+                    !root.TryGetProperty("reason", out var reason) || reason.ValueKind != JsonValueKind.String ||
+                    !double.IsFinite(seconds) || seconds < 0 || seconds >= duration ||
+                    !double.IsFinite(strength) || strength is < 0 or > 1 ||
+                    reason.GetString() is not ("sound-change" or "brief-silence")) return;
+                suggestions.Add(new SetTransition(seconds, strength, reason.GetString()!));
+            }
+            catch (JsonException) { }
+        }, timeout.Token);
+        token.ThrowIfCancellationRequested();
+        if (timeout.IsCancellationRequested) throw new TimeoutException("Local cut point detection timed out.");
+        if (exit != 0) throw new InvalidOperationException(SafeUrl.RedactInline(error ?? "Could not inspect local audio changes."));
+        return suggestions.OrderBy(x => x.Time).ToArray();
+    }
+
     public async Task<SetRecognitionResult> ScanAsync(string url, double duration, string workdir, string ytDlp,
-        string ffmpeg, double? start, double? end, Action<int, int, string>? progress, CancellationToken token)
+        string ffmpeg, double? start, double? end, IReadOnlyList<(double Start, double End)>? knownSpans,
+        Action<int, int, string>? progress,
+        Action<SetTrack>? onTrack, CancellationToken token)
     {
         var uri = SafeUrl.Parse(url);
         await SafeUrl.EnsurePublicHostAsync(uri, token);
@@ -23,6 +65,15 @@ public sealed class SetFreeRecognition(string executable)
         {
             args.AddRange(["--start", ((int)from).ToString(CultureInfo.InvariantCulture), "--end",
                 ((int)to).ToString(CultureInfo.InvariantCulture), "--rescan"]);
+        }
+        else if (knownSpans is { Count: > 0 })
+        {
+            var spans = knownSpans.Where(x => double.IsFinite(x.Start) && double.IsFinite(x.End) &&
+                x.Start >= 0 && x.End <= duration && x.End - x.Start >= 12).Take(80)
+                .Select(x => ((int)x.Start).ToString(CultureInfo.InvariantCulture) + ":" +
+                    ((int)x.End).ToString(CultureInfo.InvariantCulture));
+            var encoded = string.Join(',', spans);
+            if (encoded.Length > 0) args.AddRange(["--known-spans", encoded]);
         }
         var hits = new List<SetTrack>();
         string? error = null;
@@ -57,7 +108,11 @@ public sealed class SetFreeRecognition(string executable)
                             rateLimited = limited.GetBoolean();
                         break;
                     case "track":
-                        if (TryTrack(root, duration, out var track)) hits.Add(track);
+                        if (TryTrack(root, duration, out var track))
+                        {
+                            hits.Add(track);
+                            onTrack?.Invoke(track);
+                        }
                         break;
                 }
             }
@@ -116,7 +171,13 @@ public sealed class SetFreeRecognition(string executable)
             var existing = result.LastOrDefault(x => string.Equals(x.Title, hit.Title, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(x.Artist, hit.Artist, StringComparison.OrdinalIgnoreCase) &&
                 hit.Start <= (x.End ?? x.Start) + 150);
-            if (existing is null) { result.Add(hit); continue; }
+            if (existing is null)
+            {
+                result.Add(new SetTrack { Start = hit.Start, End = hit.End, Artist = hit.Artist, Title = hit.Title,
+                    Sources = [.. hit.Sources], Evidence = hit.Evidence, AudioHits = hit.AudioHits,
+                    ReferenceUrl = hit.ReferenceUrl, ArtworkUrl = hit.ArtworkUrl });
+                continue;
+            }
             existing.Start = Math.Min(existing.Start, hit.Start);
             existing.End = Math.Max(existing.End ?? existing.Start, hit.End ?? hit.Start);
             existing.AudioHits += hit.AudioHits;

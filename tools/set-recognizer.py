@@ -15,6 +15,7 @@ from aiohttp_retry import ExponentialRetry
 from shazamio import Shazam
 from shazamio.client import HTTPClient
 from shazamio.exceptions import RateLimited
+from transition_detector import detect
 
 SAMPLE_SECONDS = 12
 RECOGNITION_TIMEOUT_SECONDS = 12
@@ -55,14 +56,72 @@ def fetch_audio(args: argparse.Namespace, workdir: pathlib.Path) -> pathlib.Path
 
 
 def positions(start: int, end: int, interval: int, limit: int) -> list[int]:
-    if end - start < SAMPLE_SECONDS:
+    if end - start < SAMPLE_SECONDS or limit < 1:
         return []
     first = max(0, start + min(20, max(0, (end - start - SAMPLE_SECONDS) // 4)))
     values = list(range(first, end - SAMPLE_SECONDS + 1, interval))
     last = end - SAMPLE_SECONDS
     if last > first and (not values or last - values[-1] >= interval // 2):
         values.append(last)
-    return sorted(set(values))[:limit]
+    values = sorted(set(values))
+    if len(values) <= limit:
+        return values
+    if limit == 1:
+        return [values[len(values) // 2]]
+    return [values[round(index * (len(values) - 1) / (limit - 1))] for index in range(limit)]
+
+
+def spread(values: list[int], limit: int) -> list[int]:
+    values = sorted(set(values))
+    if len(values) <= limit:
+        return values
+    if limit == 1:
+        return [values[len(values) // 2]]
+    return [values[round(index * (len(values) - 1) / (limit - 1))] for index in range(limit)]
+
+
+def parse_known_spans(encoded: str, duration: int) -> list[tuple[int, int]]:
+    spans = []
+    if len(encoded) > 1600:
+        return spans
+    for item in encoded.split(",")[:80]:
+        try:
+            a, b = (int(value) for value in item.split(":"))
+            if 0 <= a < b <= duration and b - a >= SAMPLE_SECONDS:
+                spans.append((a, b))
+        except ValueError:
+            continue
+    return sorted(spans)
+
+
+def sample_plan(start: int, end: int, rescan: bool, known_spans: list[tuple[int, int]]) -> list[int]:
+    interval = max(30, math.ceil((end - start) / 78)) if rescan else max(60, math.ceil((end - start) / 64))
+    if rescan:
+        return positions(start, end, interval, 16)
+    if not known_spans:
+        return positions(start, end, interval, 48)
+    known = [(max(start, a), min(end, b)) for a, b in known_spans if b > start and a < end]
+    known = [(a, b) for a, b in known if b - a >= SAMPLE_SECONDS]
+    known_points = spread([a + min(20, max(0, (b - a - SAMPLE_SECONDS) // 2)) for a, b in known], 48)
+    gaps = []
+    cursor = start
+    for a, b in known:
+        if a - cursor >= SAMPLE_SECONDS:
+            gaps.append((cursor, a))
+        cursor = max(cursor, b)
+    if end - cursor >= SAMPLE_SECONDS:
+        gaps.append((cursor, end))
+    gap_candidates = []
+    for a, b in gaps:
+        gap_candidates.extend(positions(a, b, max(45, math.ceil((b - a) / 6)), 8))
+    gap_points = spread(gap_candidates, min(32, 64 - len(known_points)))
+    prioritized = []
+    for index in range(max(len(gap_points), len(known_points))):
+        if index < len(gap_points):
+            prioritized.append(gap_points[index])
+        if index < len(known_points):
+            prioritized.append(known_points[index])
+    return list(dict.fromkeys(prioritized))
 
 
 def sample_audio(ffmpeg: str, source: pathlib.Path, path: pathlib.Path, position: int) -> bool:
@@ -105,13 +164,12 @@ def match(result: dict, position: int) -> dict | None:
 async def recognize(args: argparse.Namespace, source: pathlib.Path, workdir: pathlib.Path) -> None:
     start = max(0, args.start)
     end = min(args.duration, args.end if args.end is not None else args.duration)
-    interval = max(30, math.ceil((end - start) / 78)) if args.rescan else max(60, math.ceil((end - start) / 64))
-    points = positions(start, end, interval, 80 if args.rescan else 66)
+    points = sample_plan(start, end, args.rescan, parse_known_spans(getattr(args, "known_spans", ""), args.duration))
     if not points:
         emit("done", found=0)
         return
     emit("stage", value="recognizing-audio", total=len(points))
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(2)
     completed = 0
     found = 0
     queried = 0
@@ -121,6 +179,7 @@ async def recognize(args: argparse.Namespace, source: pathlib.Path, workdir: pat
     failed_queries = 0
     unavailable = False
     rate_limited = False
+    ramped = False
     cache_path = workdir / "recognition-cache.json"
     source_key = f"{source.stat().st_size}:{source.stat().st_mtime_ns}:{SAMPLE_SECONDS}"
     cache: dict[str, dict] = {}
@@ -142,7 +201,7 @@ async def recognize(args: argparse.Namespace, source: pathlib.Path, workdir: pat
         Shazam(http_client=client) as shazam,
     ):
         async def one(position: int) -> None:
-            nonlocal completed, found, queried, sampled, cached_count, failed_queries, unavailable, rate_limited
+            nonlocal completed, found, queried, sampled, cached_count, failed_queries, unavailable, rate_limited, ramped
             async with semaphore:
                 if isinstance(cache.get(str(position)), dict):
                     emit("track", **cache[str(position)])
@@ -170,6 +229,10 @@ async def recognize(args: argparse.Namespace, source: pathlib.Path, workdir: pat
                                 result = await asyncio.wait_for(shazam.recognize(str(sample)), timeout=RECOGNITION_TIMEOUT_SECONDS)
                                 if isinstance(result, dict):
                                     queried += 1
+                                    if queried >= 8 and not ramped:
+                                        semaphore.release()
+                                        semaphore.release()
+                                        ramped = True
                                     checked.add(str(position))
                                     if hit := match(result, position):
                                         emit("track", **hit)
@@ -220,6 +283,8 @@ def main() -> int:
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--end", type=int)
     parser.add_argument("--rescan", action="store_true")
+    parser.add_argument("--known-spans", default="")
+    parser.add_argument("--transitions-only", action="store_true")
     parser.add_argument("--yt-dlp", default="yt-dlp.exe")
     parser.add_argument("--ffmpeg", default="ffmpeg.exe")
     args = parser.parse_args()
@@ -233,6 +298,13 @@ def main() -> int:
     workdir.mkdir(parents=True, exist_ok=True)
     try:
         source = fetch_audio(args, workdir)
+        if args.transitions_only:
+            emit("stage", value="finding-transitions")
+            suggestions = detect(source, args.ffmpeg, workdir, args.duration)
+            for candidate in suggestions:
+                emit("transition", **candidate)
+            emit("done", found=len(suggestions))
+            return 0
         asyncio.run(recognize(args, source, workdir))
         return 0
     except Exception as exc:
