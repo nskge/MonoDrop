@@ -21,7 +21,8 @@ public sealed class DownloadJob : INotifyPropertyChanged
     public System.Windows.Media.Imaging.BitmapSource? Thumbnail { get; set; }
     private string? _outputPath;
     public string? OutputPath { get => _outputPath; set { _outputPath = value; Changed(); Changed(nameof(CanOpen)); Changed(nameof(CanDelete)); } }
-    public string? Error { get; set; }
+    private string? _error;
+    public string? Error { get => _error; set { _error = value; Changed(); } }
     private DownloadState _state = DownloadState.Waiting;
     private double? _progress;
     private string _speed = "";
@@ -135,15 +136,16 @@ public sealed class DownloadManager : IDisposable
                 var search = spotify ? $"{job.Artist} {job.Title} official audio" : null;
                 var existingFiles = DownloadOutputResolver.Snapshot(job.Options.OutputDirectory);
                 var reportedPaths = new ConcurrentQueue<string>();
+                var failureLines = new ConcurrentQueue<string>();
                 var ffmpegDirectory = ToolLocator.Find("ffmpeg.exe") is { } ffmpegPath ? Path.GetDirectoryName(ffmpegPath) : null;
                 var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search, ffmpegDirectory),
-                    line => ProcessLine(job, line, reportedPaths), cancel.Token);
+                    line => { ProcessLine(job, line, reportedPaths); if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) failureLines.Enqueue(SafeUrl.RedactInline(line)); }, cancel.Token);
                 if (spotify && exit != 0)
                 {
                     Log?.Invoke("Tentando outra busca pública para a faixa do Spotify.");
                     exit = await _runner.RunLinesAsync(
                         job.Options.BuildArguments(job.Url, job.SingleItem, $"{job.Artist} - {job.Title}", ffmpegDirectory),
-                        line => ProcessLine(job, line, reportedPaths), cancel.Token);
+                        line => { ProcessLine(job, line, reportedPaths); if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) failureLines.Enqueue(SafeUrl.RedactInline(line)); }, cancel.Token);
                 }
                 if (exit == 0)
                     job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
@@ -157,7 +159,7 @@ public sealed class DownloadManager : IDisposable
                     job.State = DownloadState.Failed;
                     job.Error = exit == 0
                         ? "O download terminou sem criar um arquivo de mídia. Verifique a pasta de destino e tente novamente."
-                        : $"O yt-dlp terminou com código {exit}.";
+                        : failureLines.LastOrDefault() ?? $"O yt-dlp terminou com código {exit}.";
                 }
             }
             catch (OperationCanceledException)

@@ -78,6 +78,7 @@
           </StackPanel>
           <StackPanel Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center">
             <TextBlock Text="{Binding StateText}" HorizontalAlignment="Right" Foreground="{StaticResource SecondaryBrush}" FontSize="11" Margin="0,0,0,5"/>
+            <TextBlock Text="{Binding Error}" ToolTip="{Binding Error}" MaxWidth="180" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource SecondaryBrush}" Margin="0,0,0,5"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Tag="{Binding}" Click="OpenDownloadedFileClicked" IsEnabled="{Binding CanOpen}" Style="{StaticResource OutlineButton}" Padding="5,3" MinHeight="26" ToolTip="Open file"><local:Icon Kind="ExternalLink" Width="14" Height="14"/></Button>
               <Button Tag="{Binding}" Click="OpenJobFolderClicked" IsEnabled="{Binding CanOpenFolder}" Style="{StaticResource OutlineButton}" Padding="5,3" MinHeight="26" Margin="3,0,0,0" ToolTip="Open folder"><local:Icon Kind="FolderOpen" Width="14" Height="14"/></Button>

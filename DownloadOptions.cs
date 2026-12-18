@@ -82,6 +82,8 @@ public sealed record DownloadOptions(
         if (AudioOnly)
         {
             args.AddRange(["-f", "bestaudio/best"]);
+            args.Add("--embed-metadata");
+            args.Add("--embed-thumbnail");
             if (Format != "Original")
             {
                 args.AddRange(["-x", "--audio-format", Format.ToLowerInvariant()]);
