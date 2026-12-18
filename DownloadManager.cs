@@ -140,15 +140,18 @@ public sealed class DownloadManager : IDisposable
                 var ffmpegDirectory = ToolLocator.Find("ffmpeg.exe") is { } ffmpegPath ? Path.GetDirectoryName(ffmpegPath) : null;
                 var exit = await _runner.RunLinesAsync(job.Options.BuildArguments(job.Url, job.SingleItem, search, ffmpegDirectory),
                     line => { ProcessLine(job, line, reportedPaths); if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) failureLines.Enqueue(SafeUrl.RedactInline(line)); }, cancel.Token);
-                if (spotify && exit != 0)
-                {
-                    Log?.Invoke("Tentando outra busca pública para a faixa do Spotify.");
-                    exit = await _runner.RunLinesAsync(
-                        job.Options.BuildArguments(job.Url, job.SingleItem, $"{job.Artist} - {job.Title}", ffmpegDirectory),
-                        line => { ProcessLine(job, line, reportedPaths); if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) failureLines.Enqueue(SafeUrl.RedactInline(line)); }, cancel.Token);
-                }
                 if (exit == 0)
                     job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
+                if (spotify && job.OutputPath is null)
+                {
+                    Log?.Invoke("Tentando outra busca pública para a faixa do Spotify.");
+                    var firstArtist = job.Artist.Split(',', StringSplitOptions.TrimEntries)[0];
+                    exit = await _runner.RunLinesAsync(
+                        job.Options.BuildArguments(job.Url, job.SingleItem, $"{job.Title} {firstArtist}", ffmpegDirectory),
+                        line => { ProcessLine(job, line, reportedPaths); if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)) failureLines.Enqueue(SafeUrl.RedactInline(line)); }, cancel.Token);
+                    if (exit == 0)
+                        job.OutputPath = DownloadOutputResolver.Resolve(job.Options.OutputDirectory, reportedPaths, existingFiles);
+                }
                 if (exit == 0 && job.OutputPath is not null)
                 {
                     job.State = DownloadState.Completed;
@@ -190,8 +193,12 @@ public sealed class DownloadManager : IDisposable
         }
         if (line.Contains("[ExtractAudio]", StringComparison.Ordinal) ||
             line.Contains("[VideoRemuxer]", StringComparison.Ordinal) ||
-            line.Contains("[Merger]", StringComparison.Ordinal))
-            _dispatcher.BeginInvoke(() => { if (!job.IsFinished) job.State = DownloadState.Converting; });
+            line.Contains("[Merger]", StringComparison.Ordinal) ||
+            line.Contains("[Metadata]", StringComparison.Ordinal) ||
+            line.Contains("[EmbedThumbnail]", StringComparison.Ordinal) ||
+            line.Contains("[ThumbnailsConvertor]", StringComparison.Ordinal) ||
+            line.Contains("[VideoConvertor]", StringComparison.Ordinal))
+            _dispatcher.BeginInvoke(() => { if (!job.IsFinished) { job.State = DownloadState.Converting; job.Progress = null; job.Speed = ""; job.Eta = ""; } });
         else if (line.Contains("[MoveFiles]", StringComparison.Ordinal))
             _dispatcher.BeginInvoke(() => { if (!job.IsFinished) job.State = DownloadState.Finalizing; });
 

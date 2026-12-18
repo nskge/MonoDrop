@@ -376,11 +376,14 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SPOTIFY_URL") is { Length:
     var spotifyTrack = await SpotifySource.AnalyzeAsync(spotifyLiveUrl, spotifyCancel.Token);
     Check(spotifyTrack.Title.Length > 0 && spotifyTrack.Artist.Length > 0 && spotifyTrack.Platform == "Spotify",
         "Live Spotify metadata was not parsed.");
+    Console.WriteLine("Spotify metadata: " + spotifyTrack.Artist + " - " + spotifyTrack.Title);
     var spotifyRoot = Path.Combine(Path.GetTempPath(), "monodrop-live-spotify-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(spotifyRoot);
     try
     {
         using var manager = new DownloadManager(new ProcessRunner(spotifyTool), System.Windows.Threading.Dispatcher.CurrentDispatcher);
+        var spotifyLogs = new List<string>();
+        manager.Log += line => spotifyLogs.Add(line);
         var completed = new TaskCompletionSource<DownloadJob>(TaskCreationOptions.RunContinuationsAsynchronously);
         manager.Finished += job => completed.TrySetResult(job);
         var options = new DownloadOptions([spotifyLiveUrl], true, "MP3", "128 kbps", spotifyRoot, "Título", false);
@@ -389,7 +392,7 @@ if (Environment.GetEnvironmentVariable("MONODROP_LIVE_SPOTIFY_URL") is { Length:
         var result = await completed.Task.WaitAsync(TimeSpan.FromMinutes(3));
         Check(result.State == DownloadState.Completed && result.CanOpen && result.OutputPath is { } path &&
             File.Exists(path) && new FileInfo(path).Length > 100_000,
-            "Spotify metadata to matching public audio did not yield an openable file: " + result.Error);
+            "Spotify metadata to matching public audio did not yield an openable file: " + result.Error + " | " + string.Join(" | ", spotifyLogs.TakeLast(8)));
         Console.WriteLine("Live Spotify matching download OK: " + spotifyTrack.Artist + " - " + spotifyTrack.Title);
     }
     finally
